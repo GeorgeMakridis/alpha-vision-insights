@@ -92,6 +92,42 @@ export interface DataMeta {
   llm_provider?: string | null;
   uc2_sentiment_configured?: boolean;
   uc2_sentiment_available?: boolean;
+  bxai_configured?: boolean;
+  bxai_available?: boolean;
+  bcpnn_var_configured?: boolean;
+  bcpnn_var_available?: boolean;
+  bcpnn_var_as_of?: string | null;
+  bcpnn_var_tickers?: number;
+}
+
+export interface IntrinsicXaiSummary {
+  ticker?: string;
+  window?: string[];
+  forecast_day?: string;
+  split?: string;
+  var95?: number;
+  var99?: number;
+  var99_saturated?: boolean;
+  var95_no_evidence?: number;
+  var99_no_evidence?: number;
+  push_total?: number;
+  share_last_14_days?: number;
+  realised_log_return?: number;
+  [key: string]: unknown;
+}
+
+export interface IntrinsicXaiResult {
+  ticker: string;
+  end?: string | null;
+  input_mode: string;
+  key: string;
+  source?: string;
+  elapsed_s?: number;
+  summary: IntrinsicXaiSummary;
+  figures: Record<string, string>;
+  model?: string;
+  method?: string;
+  family?: string;
 }
 
 export interface MarketSummary {
@@ -104,16 +140,24 @@ export interface MarketSummary {
 
 export interface LimeWord {
   word: string;
+  /** Contribution on the bullish (+) / bearish (−) axis */
   limeValue: number;
-  importance: number; // 0-1 scale
+  /** |weight| relative to the strongest word, 0–1 */
+  importance: number;
+  /** Raw LIME weight toward the explained FinBERT class (+ supports it) */
+  weight?: number;
 }
+
+export type SentimentClass = "positive" | "negative" | "neutral";
 
 export interface LimeAnalysis {
   title: string;
   content: string;
   limeWords: LimeWord[];
   overallSentiment: number;
-  aiInsights?: string; // Add AI insights field
+  aiInsights?: string;
+  /** FinBERT class the word weights explain */
+  explainedClass?: SentimentClass | null;
 }
 
 class ApiService {
@@ -234,6 +278,26 @@ class ApiService {
     }
     const queryString = params.toString();
     return this.request(`/api/stocks/${ticker}/var-timeseries${queryString ? `?${queryString}` : ''}`);
+  }
+
+  /** Intrinsic BCPNN VaR-window explanation (optional bxai-backend). */
+  async getIntrinsicXai(ticker: string, end?: string): Promise<IntrinsicXaiResult> {
+    const params = new URLSearchParams();
+    if (end) {
+      params.append('end', end);
+    }
+    const queryString = params.toString();
+    return this.request(`/api/stocks/${ticker}/intrinsic-xai${queryString ? `?${queryString}` : ''}`, {
+      method: 'POST',
+    });
+  }
+
+  /** Absolute URL for a proxied intrinsic XAI PNG. */
+  intrinsicXaiFigureUrl(path: string): string {
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      return path;
+    }
+    return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
   }
 
   // Get portfolio metrics

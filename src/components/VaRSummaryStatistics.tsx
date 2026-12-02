@@ -1,414 +1,226 @@
+import { Fragment } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiService } from "@/services/api";
 import { CardGradient } from "./ui/card-gradient";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
-import ModelBadge from "@/components/legal/ModelBadge";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
+import { CardSkeleton, EmptyState, SectionHeader } from "@/components/layout/Section";
+import { MODEL_LABELS, type ModelLabelKey } from "@/constants/modelLabels";
+import { cn } from "@/lib/utils";
 
 interface VaRSummaryStatisticsProps {
   ticker: string;
   days?: number;
 }
 
-interface VaRSummaryStats {
+interface Stats {
   totalTests: number;
   violations: number;
   violationPercent: number;
   expectedViolations: number;
   lrStatistic: number;
   kupiecPass: boolean;
-  avgExcessLoss: number;
+  avgExcessLoss: number | null;
 }
+
+type VarType = "parametric" | "monteCarlo" | "deep" | "blnn";
+
+const MODELS: { type: VarType; name: string; label: ModelLabelKey; modelLine: boolean }[] = [
+  { type: "parametric", name: "Parametric", label: "parametricVaR", modelLine: false },
+  { type: "monteCarlo", name: "Monte Carlo", label: "monteCarloVaR", modelLine: false },
+  { type: "deep", name: "DeepVaR", label: "deepVaR", modelLine: true },
+  { type: "blnn", name: "BCPNN VaR", label: "blnnVaR", modelLine: true },
+];
+
+const KUPIEC_CRITICAL = 3.8415; // chi-square, 1 df, 95%
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function computeStats(timeseries: any[], type: VarType, conf: "95" | "99", modelLine: boolean): Stats | null {
+  const varKey = `${type}VaR${conf}`;
+  const breachKey = `${type}Breach${conf}`;
+  // Model lines (DeepVaR, BCPNN) only test days on which the model produced a forecast.
+  const tested = modelLine ? timeseries.filter((d) => Number(d[varKey]) !== 0 && d[varKey] != null) : timeseries;
+  if (tested.length === 0) return null;
+
+  const breaches = tested.filter((d) => d[breachKey] === 1);
+  const n = tested.length;
+  const x = breaches.length;
+  const p = conf === "95" ? 0.05 : 0.01;
+  const lr =
+    x > 0
+      ? 2 * (x * Math.log(x / n / p) + (n - x) * Math.log((1 - x / n) / (1 - p)))
+      : 2 * n * Math.log(1 / (1 - p));
+  const excess = breaches.map((d) => Number(d.actualReturn) - Number(d[varKey]));
+  return {
+    totalTests: n,
+    violations: x,
+    violationPercent: (x / n) * 100,
+    expectedViolations: n * p,
+    lrStatistic: lr,
+    kupiecPass: lr < KUPIEC_CRITICAL,
+    avgExcessLoss: excess.length ? excess.reduce((a, b) => a + b, 0) / excess.length : null,
+  };
+}
+
+const ROWS: { key: string; label: string; hint: string; render: (s: Stats) => React.ReactNode }[] = [
+  { key: "tests", label: "Days tested", hint: "Trading days in the period with a forecast from this model.", render: (s) => s.totalTests },
+  {
+    key: "viol",
+    label: "Breaches",
+    hint: "Days the actual return fell below the VaR line.",
+    render: (s) => (
+      <>
+        {s.violations}
+        <span className="ml-1 text-slate-500">({s.violationPercent.toFixed(1)}%)</span>
+      </>
+    ),
+  },
+  { key: "exp", label: "Expected breaches", hint: "Days tested × 5% (or 1%).", render: (s) => s.expectedViolations.toFixed(1) },
+  {
+    key: "lr",
+    label: "Kupiec LR",
+    hint: `Likelihood-ratio test of the breach rate; below ${KUPIEC_CRITICAL} passes at 95% confidence.`,
+    render: (s) => s.lrStatistic.toFixed(2),
+  },
+  {
+    key: "kupiec",
+    label: "Kupiec test",
+    hint: "Pass = the breach rate is statistically consistent with the VaR level.",
+    render: (s) => (
+      <span
+        className={cn(
+          "inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium",
+          s.kupiecPass
+            ? "border-emerald-800/70 bg-emerald-950/40 text-emerald-300"
+            : "border-red-800/70 bg-red-950/40 text-red-300"
+        )}
+      >
+        {s.kupiecPass ? "Pass" : "Fail"}
+      </span>
+    ),
+  },
+  {
+    key: "excess",
+    label: "Avg excess loss",
+    hint: "On breach days, how far the actual return fell below the VaR line.",
+    render: (s) => (s.avgExcessLoss == null ? <span className="text-slate-600">—</span> : `${s.avgExcessLoss.toFixed(2)}%`),
+  },
+];
 
 export default function VaRSummaryStatistics({ ticker, days }: VaRSummaryStatisticsProps) {
   const ROLLING_WINDOW = 252;
-  
-  // Fetch VaR time-series data
-  const { data: varTimeSeriesData, isLoading, error } = useQuery({
-    queryKey: ['var-timeseries', ticker, days, ROLLING_WINDOW],
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["var-timeseries", ticker, days, ROLLING_WINDOW],
     queryFn: () => apiService.getVarTimeSeries(ticker, days, ROLLING_WINDOW),
     enabled: !!ticker,
   });
 
-  // Calculate summary statistics from time-series data
-  const calculateStats = (varType: 'parametric' | 'monteCarlo' | 'deep' | 'blnn', confidence: '95' | '99'): VaRSummaryStats | null => {
-    if (!varTimeSeriesData?.timeseries || varTimeSeriesData.timeseries.length === 0) {
-      return null;
-    }
-
-    const timeseries = varTimeSeriesData.timeseries;
-    const totalTests = timeseries.length;
-    
-    // Get breach key based on var type and confidence
-    // For deep and blnn, use camelCase: deepBreach95, blnnBreach95
-    const breachKeyName = varType === 'deep' ? 'deepBreach' : varType === 'blnn' ? 'blnnBreach' : `${varType}Breach`;
-    const breachKey = `${breachKeyName}${confidence}` as keyof typeof timeseries[0];
-    
-    // Get VaR key: deepVaR95, blnnVaR95, parametricVaR95, monteCarloVaR95
-    const varKeyName = varType === 'deep' ? 'deepVaR' : varType === 'blnn' ? 'blnnVaR' : `${varType}VaR`;
-    const varKey = `${varKeyName}${confidence}` as keyof typeof timeseries[0];
-    const actualReturnKey = 'actualReturn' as keyof typeof timeseries[0];
-    
-    // Check if this VaR method has real data (not all zeros)
-    // For DeepVaR and BLNNVaR, if all values are 0, they're not available yet
-    const hasRealData = timeseries.some((day: any) => {
-      const varValue = day[varKey];
-      return varValue !== undefined && varValue !== null && varValue !== 0;
-    });
-    
-    // If no real data (e.g., DeepVaR/BLNNVaR not connected), return null to show '-'
-    if (!hasRealData && (varType === 'deep' || varType === 'blnn')) {
-      return null;
-    }
-    
-    // Count violations
-    let violations = 0;
-    let totalExcessLoss = 0;
-    let violationCount = 0;
-    
-    timeseries.forEach((day: any) => {
-      if (day[breachKey] === 1) {
-        violations++;
-        // Calculate excess loss: actual return - VaR threshold
-        const actualReturn = day[actualReturnKey] / 100; // Convert percentage to decimal
-        const varThreshold = day[varKey] / 100; // VaR is already negative, convert to decimal
-        const excessLoss = actualReturn - varThreshold; // Both negative, so excess is more negative
-        totalExcessLoss += excessLoss;
-        violationCount++;
-      }
-    });
-    
-    const violationPercent = (violations / totalTests) * 100;
-    const expectedViolations = totalTests * (confidence === '95' ? 0.05 : 0.01);
-    
-    // Calculate Kupiec LR Statistic
-    const expectedProb = confidence === '95' ? 0.05 : 0.01;
-    let lrStatistic = 0;
-    if (violations > 0) {
-      const violationRatio = violations / totalTests;
-      lrStatistic = 2 * (
-        violations * Math.log(violationRatio / expectedProb) +
-        (totalTests - violations) * Math.log((1 - violationRatio) / (1 - expectedProb))
-      );
-    } else {
-      // If no violations, calculate LR statistic for zero violations case
-      // LR = 2 * totalTests * ln(1 / (1 - expectedProb))
-      lrStatistic = 2 * totalTests * Math.log(1 / (1 - expectedProb));
-    }
-    
-    // Kupiec test: PASS if LR < 3.8415 (chi-square critical value for 1 df at 95% confidence)
-    const kupiecPass = lrStatistic < 3.8415;
-    
-    // Average excess loss (only for violations)
-    const avgExcessLoss = violationCount > 0 ? (totalExcessLoss / violationCount) * 100 : 0;
-    
-    return {
-      totalTests,
-      violations,
-      violationPercent,
-      expectedViolations,
-      lrStatistic,
-      kupiecPass,
-      avgExcessLoss,
-    };
-  };
-
-  if (isLoading) {
-    return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">Loading VaR summary statistics...</p>
-      </CardGradient>
-    );
-  }
-
+  if (isLoading) return <CardSkeleton rows={6} />;
   if (error) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-dashboard-negative">Error loading data: {error.message}</p>
+      <CardGradient>
+        <EmptyState tone="error" title="Backtest could not be loaded" detail={(error as Error).message} />
       </CardGradient>
     );
   }
-
-  if (!varTimeSeriesData?.timeseries || varTimeSeriesData.timeseries.length === 0) {
+  const timeseries = data?.timeseries ?? [];
+  if (timeseries.length === 0) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">No data available for {ticker}</p>
+      <CardGradient>
+        <EmptyState title={`No backtest data for ${ticker}`} />
       </CardGradient>
     );
   }
 
-  // Calculate statistics for all VaR methods and confidence levels
-  const parametricStats95 = calculateStats('parametric', '95');
-  const monteCarloStats95 = calculateStats('monteCarlo', '95');
-  const deepStats95 = calculateStats('deep', '95');
-  const blnnStats95 = calculateStats('blnn', '95');
-  const parametricStats99 = calculateStats('parametric', '99');
-  const monteCarloStats99 = calculateStats('monteCarlo', '99');
-  const deepStats99 = calculateStats('deep', '99');
-  const blnnStats99 = calculateStats('blnn', '99');
+  const columns = (["95", "99"] as const).flatMap((conf) =>
+    MODELS.map((m) => ({ ...m, conf, stats: computeStats(timeseries, m.type, conf, m.modelLine) }))
+  );
 
   return (
-    <div className="space-y-6">
-      {/* Summary Statistics Table */}
-      <CardGradient>
-        <div className="mb-4">
-          <h3 className="text-lg font-medium mb-2">VaR Summary Statistics</h3>
-          <p className="text-sm text-muted-foreground">
-            {days ? `Last ${days} days` : 'All available data'} | Rolling Window: {ROLLING_WINDOW} days
-          </p>
-          <p className="text-xs text-slate-500 mt-1">Model-based estimates only — not investment advice.</p>
-        </div>
-        
-        <div className="overflow-x-auto">
-          <Table>
+    <CardGradient>
+      <SectionHeader
+        title="Backtest"
+        description={`How often each model's VaR was breached over the last ${days ?? timeseries.length} trading days, compared with what its confidence level promises. Statistical models use a ${ROLLING_WINDOW}-day rolling window.`}
+      />
+      <TooltipProvider delayDuration={150}>
+        <div className="overflow-x-auto rounded-lg border border-slate-800">
+          <Table className="text-sm">
             <TableHeader>
-              <TableRow>
-                <TableHead>Metric</TableHead>
-                <TableHead className="text-right align-top">
-                  <div className="flex flex-col items-end gap-1">
-                    <span>Parametric VaR 95%</span>
-                    <ModelBadge kind="parametricVaR" />
-                  </div>
+              <TableRow className="border-slate-800 hover:bg-transparent">
+                <TableHead rowSpan={2} className="w-44 align-bottom text-xs uppercase tracking-wide text-slate-500">
+                  Metric
                 </TableHead>
-                <TableHead className="text-right align-top">
-                  <div className="flex flex-col items-end gap-1">
-                    <span>Monte Carlo VaR 95%</span>
-                    <ModelBadge kind="monteCarloVaR" />
-                  </div>
-                </TableHead>
-                <TableHead className="text-right align-top">
-                  <div className="flex flex-col items-end gap-1">
-                    <span>Deep VaR 95%</span>
-                    <ModelBadge kind="deepVaR" />
-                  </div>
-                </TableHead>
-                <TableHead className="text-right align-top">
-                  <div className="flex flex-col items-end gap-1">
-                    <span>BLNNVaR 95%</span>
-                    <ModelBadge kind="blnnVaR" />
-                  </div>
-                </TableHead>
-                <TableHead className="text-right align-top">
-                  <div className="flex flex-col items-end gap-1">
-                    <span>Parametric VaR 99%</span>
-                    <ModelBadge kind="parametricVaR" />
-                  </div>
-                </TableHead>
-                <TableHead className="text-right align-top">
-                  <div className="flex flex-col items-end gap-1">
-                    <span>Monte Carlo VaR 99%</span>
-                    <ModelBadge kind="monteCarloVaR" />
-                  </div>
-                </TableHead>
-                <TableHead className="text-right align-top">
-                  <div className="flex flex-col items-end gap-1">
-                    <span>Deep VaR 99%</span>
-                    <ModelBadge kind="deepVaR" />
-                  </div>
-                </TableHead>
-                <TableHead className="text-right align-top">
-                  <div className="flex flex-col items-end gap-1">
-                    <span>BLNNVaR 99%</span>
-                    <ModelBadge kind="blnnVaR" />
-                  </div>
-                </TableHead>
+                {(["95", "99"] as const).map((conf) => (
+                  <TableHead
+                    key={conf}
+                    colSpan={MODELS.length}
+                    className="h-8 border-l border-slate-800 text-center text-xs font-semibold uppercase tracking-wide text-slate-400"
+                  >
+                    {conf}% VaR
+                  </TableHead>
+                ))}
+              </TableRow>
+              <TableRow className="border-slate-800 hover:bg-transparent">
+                {columns.map((c, i) => (
+                  <TableHead
+                    key={`${c.type}${c.conf}`}
+                    className={cn("h-9 text-right text-xs font-medium text-slate-300", i % MODELS.length === 0 && "border-l border-slate-800")}
+                  >
+                    <Tooltip>
+                      <TooltipTrigger className="cursor-help underline decoration-slate-700 decoration-dotted underline-offset-4">
+                        {c.name}
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-xs text-xs">
+                        <p className="font-medium">
+                          {c.name} · {MODEL_LABELS[c.label].badge}
+                        </p>
+                        <p className="mt-1 text-muted-foreground">{MODEL_LABELS[c.label].tooltip}</p>
+                      </TooltipContent>
+                    </Tooltip>
+                  </TableHead>
+                ))}
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableRow>
-                <TableCell className="font-medium">Total Tests</TableCell>
-                <TableCell className="text-right">{parametricStats95?.totalTests || '-'}</TableCell>
-                <TableCell className="text-right">{monteCarloStats95?.totalTests || '-'}</TableCell>
-                <TableCell className="text-right">{deepStats95?.totalTests || '-'}</TableCell>
-                <TableCell className="text-right">{blnnStats95?.totalTests || '-'}</TableCell>
-                <TableCell className="text-right">{parametricStats99?.totalTests || '-'}</TableCell>
-                <TableCell className="text-right">{monteCarloStats99?.totalTests || '-'}</TableCell>
-                <TableCell className="text-right">{deepStats99?.totalTests || '-'}</TableCell>
-                <TableCell className="text-right">{blnnStats99?.totalTests || '-'}</TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell className="font-medium">Violations</TableCell>
-                <TableCell className="text-right">{parametricStats95?.violations || '-'}</TableCell>
-                <TableCell className="text-right">{monteCarloStats95?.violations || '-'}</TableCell>
-                <TableCell className="text-right">{deepStats95?.violations || '-'}</TableCell>
-                <TableCell className="text-right">{blnnStats95?.violations || '-'}</TableCell>
-                <TableCell className="text-right">{parametricStats99?.violations || '-'}</TableCell>
-                <TableCell className="text-right">{monteCarloStats99?.violations || '-'}</TableCell>
-                <TableCell className="text-right">{deepStats99?.violations || '-'}</TableCell>
-                <TableCell className="text-right">{blnnStats99?.violations || '-'}</TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell className="font-medium">Violation %</TableCell>
-                <TableCell className="text-right">
-                  {parametricStats95 ? `${parametricStats95.violationPercent.toFixed(2)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats95 ? `${monteCarloStats95.violationPercent.toFixed(2)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats95 ? `${deepStats95.violationPercent.toFixed(2)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats95 ? `${blnnStats95.violationPercent.toFixed(2)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {parametricStats99 ? `${parametricStats99.violationPercent.toFixed(2)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats99 ? `${monteCarloStats99.violationPercent.toFixed(2)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats99 ? `${deepStats99.violationPercent.toFixed(2)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats99 ? `${blnnStats99.violationPercent.toFixed(2)}%` : '-'}
-                </TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell className="font-medium">Expected Violations</TableCell>
-                <TableCell className="text-right">
-                  {parametricStats95 ? parametricStats95.expectedViolations.toFixed(1) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats95 ? monteCarloStats95.expectedViolations.toFixed(1) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats95 ? deepStats95.expectedViolations.toFixed(1) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats95 ? blnnStats95.expectedViolations.toFixed(1) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {parametricStats99 ? parametricStats99.expectedViolations.toFixed(1) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats99 ? monteCarloStats99.expectedViolations.toFixed(1) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats99 ? deepStats99.expectedViolations.toFixed(1) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats99 ? blnnStats99.expectedViolations.toFixed(1) : '-'}
-                </TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell className="font-medium">LR Statistic</TableCell>
-                <TableCell className="text-right">
-                  {parametricStats95 ? parametricStats95.lrStatistic.toFixed(4) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats95 ? monteCarloStats95.lrStatistic.toFixed(4) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats95 ? deepStats95.lrStatistic.toFixed(4) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats95 ? blnnStats95.lrStatistic.toFixed(4) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {parametricStats99 ? parametricStats99.lrStatistic.toFixed(4) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats99 ? monteCarloStats99.lrStatistic.toFixed(4) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats99 ? deepStats99.lrStatistic.toFixed(4) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats99 ? blnnStats99.lrStatistic.toFixed(4) : '-'}
-                </TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell className="font-medium">Kupiec Test</TableCell>
-                <TableCell className="text-right">
-                  {parametricStats95 ? (
-                    <span className={parametricStats95.kupiecPass ? 'text-dashboard-positive' : 'text-dashboard-negative'}>
-                      {parametricStats95.kupiecPass ? 'PASS ✓' : 'FAIL ✗'}
-                    </span>
-                  ) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats95 ? (
-                    <span className={monteCarloStats95.kupiecPass ? 'text-dashboard-positive' : 'text-dashboard-negative'}>
-                      {monteCarloStats95.kupiecPass ? 'PASS ✓' : 'FAIL ✗'}
-                    </span>
-                  ) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats95 ? (
-                    <span className={deepStats95.kupiecPass ? 'text-dashboard-positive' : 'text-dashboard-negative'}>
-                      {deepStats95.kupiecPass ? 'PASS ✓' : 'FAIL ✗'}
-                    </span>
-                  ) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats95 ? (
-                    <span className={blnnStats95.kupiecPass ? 'text-dashboard-positive' : 'text-dashboard-negative'}>
-                      {blnnStats95.kupiecPass ? 'PASS ✓' : 'FAIL ✗'}
-                    </span>
-                  ) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {parametricStats99 ? (
-                    <span className={parametricStats99.kupiecPass ? 'text-dashboard-positive' : 'text-dashboard-negative'}>
-                      {parametricStats99.kupiecPass ? 'PASS ✓' : 'FAIL ✗'}
-                    </span>
-                  ) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats99 ? (
-                    <span className={monteCarloStats99.kupiecPass ? 'text-dashboard-positive' : 'text-dashboard-negative'}>
-                      {monteCarloStats99.kupiecPass ? 'PASS ✓' : 'FAIL ✗'}
-                    </span>
-                  ) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats99 ? (
-                    <span className={deepStats99.kupiecPass ? 'text-dashboard-positive' : 'text-dashboard-negative'}>
-                      {deepStats99.kupiecPass ? 'PASS ✓' : 'FAIL ✗'}
-                    </span>
-                  ) : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats99 ? (
-                    <span className={blnnStats99.kupiecPass ? 'text-dashboard-positive' : 'text-dashboard-negative'}>
-                      {blnnStats99.kupiecPass ? 'PASS ✓' : 'FAIL ✗'}
-                    </span>
-                  ) : '-'}
-                </TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell className="font-medium">Avg Excess Loss</TableCell>
-                <TableCell className="text-right">
-                  {parametricStats95 ? `${parametricStats95.avgExcessLoss.toFixed(4)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats95 ? `${monteCarloStats95.avgExcessLoss.toFixed(4)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats95 ? `${deepStats95.avgExcessLoss.toFixed(4)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats95 ? `${blnnStats95.avgExcessLoss.toFixed(4)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {parametricStats99 ? `${parametricStats99.avgExcessLoss.toFixed(4)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {monteCarloStats99 ? `${monteCarloStats99.avgExcessLoss.toFixed(4)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {deepStats99 ? `${deepStats99.avgExcessLoss.toFixed(4)}%` : '-'}
-                </TableCell>
-                <TableCell className="text-right">
-                  {blnnStats99 ? `${blnnStats99.avgExcessLoss.toFixed(4)}%` : '-'}
-                </TableCell>
-              </TableRow>
+              {ROWS.map((row) => (
+                <TableRow key={row.key} className="border-slate-800/70 hover:bg-slate-800/20">
+                  <TableCell className="py-2.5 text-xs text-slate-400">
+                    <Tooltip>
+                      <TooltipTrigger className="cursor-help text-left">{row.label}</TooltipTrigger>
+                      <TooltipContent className="max-w-xs text-xs">{row.hint}</TooltipContent>
+                    </Tooltip>
+                  </TableCell>
+                  {columns.map((c, i) => (
+                    <TableCell
+                      key={`${row.key}-${c.type}${c.conf}`}
+                      className={cn(
+                        "py-2.5 text-right tabular-nums text-slate-200",
+                        i % MODELS.length === 0 && "border-l border-slate-800"
+                      )}
+                    >
+                      {c.stats ? (
+                        row.render(c.stats)
+                      ) : (
+                        <Fragment>
+                          {row.key === "tests" ? (
+                            <span className="text-[11px] text-slate-600">not available</span>
+                          ) : (
+                            <span className="text-slate-700">—</span>
+                          )}
+                        </Fragment>
+                      )}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
         </div>
-      </CardGradient>
-
-    </div>
+      </TooltipProvider>
+      <p className="mt-3 text-[11px] text-slate-500">
+        Model-based estimates only — not investment advice. DeepVaR and BCPNN VaR are tested only on days with a
+        forecast.
+      </p>
+    </CardGradient>
   );
 }
-

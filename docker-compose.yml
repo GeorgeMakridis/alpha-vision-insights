@@ -14,6 +14,10 @@ services:
       - PYTHONPATH=/app
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - BLNN_VAR_API_URL=${BLNN_VAR_API_URL:-}
+      # BCPNN VaR: daily line computed by compute_bcpnn_var.py from the bcpnn-var service
+      - BCPNN_VAR_API_URL=${BCPNN_VAR_API_URL:-}
+      - BCPNN_VAR_API_KEY=${BCPNN_VAR_API_KEY:-}
+      - BCPNN_VAR_BACKFILL_DAYS=${BCPNN_VAR_BACKFILL_DAYS:-260}
       - DEEP_VAR_API_URL=${DEEP_VAR_API_URL:-}
       - VAR_API_TIMEOUT=${VAR_API_TIMEOUT:-5.0}
       - VAR_ROLLING_WINDOW_DAYS=${VAR_ROLLING_WINDOW_DAYS:-252}
@@ -41,12 +45,25 @@ services:
       - XAI_API_PATH=${XAI_API_PATH:-/analyze}
       - XAI_API_TIMEOUT=${XAI_API_TIMEOUT:-30}
       - XAI_USE_MOCK=${XAI_USE_MOCK:-true}
+      - XAI_API_FORMAT=${XAI_API_FORMAT:-}
+      - XAI_LIME_NUM_FEATURES=${XAI_LIME_NUM_FEATURES:-15}
+      - XAI_LIME_NUM_SAMPLES=${XAI_LIME_NUM_SAMPLES:-120}
+      - XAI_LIME_MAX_CHARS=${XAI_LIME_MAX_CHARS:-600}
       # Optional UC2 federated sentiment (second chart line); leave empty to keep FinBERT-only
       - UC2_SENTIMENT_URL=${UC2_SENTIMENT_URL:-}
       - UC2_SENTIMENT_TIMEOUT=${UC2_SENTIMENT_TIMEOUT:-30}
       - UC2_SENTIMENT_ENABLED=${UC2_SENTIMENT_ENABLED:-true}
+      # Optional BCPNN-intrinsic XAI (bxai-backend). From Docker use host.docker.internal.
+      - BXAI_API_URL=${BXAI_API_URL:-}
+      - BXAI_API_KEY=${BXAI_API_KEY:-}
+      - BXAI_API_TIMEOUT=${BXAI_API_TIMEOUT:-90}
+      - BXAI_WAIT_S=${BXAI_WAIT_S:-55}
+      - BXAI_POLL_LIMIT_S=${BXAI_POLL_LIMIT_S:-180}
+      - BXAI_ENABLED=${BXAI_ENABLED:-true}
       # Comma-separated browser origins when API is on a different domain than the UI
       - CORS_ORIGINS=${CORS_ORIGINS:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -55,6 +72,31 @@ services:
       retries: 5
       # Uvicorn starts immediately; post_start (data + DeepVaR) runs in background.
       start_period: 120s
+    networks:
+      - alphavision-network
+
+  # BCPNN VaR API (EXTRA-BRAIN UC2 VaR model, CPU). Needs the bxai-backend image
+  # (extra-brain-intrinsic) and its model volume (BCPNN_VOLUME = the xai-volume folder).
+  # Enable with:  docker compose --profile bcpnn up -d
+  # and set BCPNN_VAR_API_URL=http://bcpnn-var:8000 for the backend.
+  bcpnn-var:
+    profiles: ["bcpnn"]
+    build:
+      context: ./services/bcpnn-var
+      args:
+        BXAI_IMAGE: ${BXAI_IMAGE:-bxai-backend:0.1.0}
+    volumes:
+      # Unset -> /health reports model_available=false (no crash, no other service affected)
+      - ${BCPNN_VOLUME:-./services/bcpnn-var/no-volume}:/data:ro
+    environment:
+      - BCPNN_API_KEY=${BCPNN_VAR_API_KEY:-}
+      # Free the ~2 GB model after 15 idle minutes (it reloads in ~30 s on the next call)
+      - BCPNN_IDLE_UNLOAD_S=${BCPNN_IDLE_UNLOAD_S:-900}
+      - OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-4}
+    ports:
+      - "8093:8000"
+    mem_limit: ${BCPNN_MEM_LIMIT:-3g}
+    restart: unless-stopped
     networks:
       - alphavision-network
 

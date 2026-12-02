@@ -1,254 +1,308 @@
-import React from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { X, TrendingUp, TrendingDown, Minus } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Brain, CalendarDays, ExternalLink, Loader2, Newspaper, RotateCw } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import type { LimeAnalysis, LimeWord, NewsItem, SentimentClass } from "@/services/api";
+import { SentimentPill } from "@/components/SentimentPill";
 
-interface LimeWord {
-  word: string;
-  limeValue: number;
-  importance: number; // 0-1 scale
-}
-
-interface LimeAnalysisProps {
-  title: string;
-  content: string;
-  limeWords: LimeWord[];
-  overallSentiment: number;
-  aiInsights?: string; // Add AI insights
-  isOpen: boolean;
+interface XaiExplanationDialogProps {
+  article: NewsItem | null;
+  analysis: LimeAnalysis | null;
+  loading: boolean;
+  error: string | null;
   onClose: () => void;
+  onRetry: () => void;
 }
 
-export default function LimeWordHighlight({
-  title,
-  content,
-  limeWords,
-  overallSentiment,
-  aiInsights,
-  isOpen,
-  onClose
-}: LimeAnalysisProps) {
-  if (!isOpen) return null;
+/** Colour scheme depends on which FinBERT class the LIME weights explain. */
+function scheme(cls: SentimentClass | null | undefined) {
+  if (cls === "neutral") {
+    return {
+      value: (w: LimeWord) => w.weight ?? 0,
+      pos: { label: "Toward neutral", rgb: "56, 189, 248" }, // sky-400
+      neg: { label: "Away from neutral", rgb: "251, 191, 36" }, // amber-400
+      caption:
+        "FinBERT read this text as neutral. Blue words support the neutral reading; amber words carry tone that pulls away from it.",
+    };
+  }
+  return {
+    value: (w: LimeWord) => w.limeValue,
+    pos: { label: "Bullish", rgb: "52, 211, 153" }, // emerald-400
+    neg: { label: "Bearish", rgb: "248, 113, 113" }, // red-400
+    caption:
+      cls === "negative"
+        ? "FinBERT read this text as negative. Red words drive the bearish reading; green words push against it."
+        : "FinBERT read this text as positive. Green words drive the bullish reading; red words push against it.",
+  };
+}
 
-  // Create a map of words to their LIME values for quick lookup
-  const wordLimeMap = new Map<string, LimeWord>();
-  limeWords.forEach(word => {
-    wordLimeMap.set(word.word.toLowerCase(), word);
-  });
+function useElapsed(active: boolean) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    setSeconds(0);
+    const started = Date.now();
+    const id = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return seconds;
+}
 
-  // Function to get color based on LIME value
-  const getWordColor = (limeValue: number, importance: number) => {
-    const opacity = Math.min(importance * 2, 1); // Scale importance to opacity
-    
-    if (limeValue > 0) {
-      // Positive sentiment - green shades
-      const intensity = Math.min(Math.abs(limeValue) * 255, 255);
-      return `rgba(34, 197, 94, ${opacity})`; // Green with opacity
-    } else if (limeValue < 0) {
-      // Negative sentiment - red shades
-      const intensity = Math.min(Math.abs(limeValue) * 255, 255);
-      return `rgba(239, 68, 68, ${opacity})`; // Red with opacity
-    } else {
-      // Neutral - gray
-      return `rgba(156, 163, 175, ${opacity})`; // Gray with opacity
-    }
+/** Minimal Markdown for the AI summary: ### headings, **bold**, - bullets. */
+function SummaryMarkdown({ text }: { text: string }) {
+  const bold = (line: string) =>
+    line.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+      part.startsWith("**") && part.endsWith("**") ? (
+        <strong key={i} className="font-semibold text-slate-100">
+          {part.slice(2, -2)}
+        </strong>
+      ) : (
+        <Fragment key={i}>{part}</Fragment>
+      )
+    );
+  return (
+    <div className="space-y-2 text-sm leading-relaxed text-slate-300">
+      {text.split("\n").map((raw, i) => {
+        const line = raw.trim();
+        if (!line) return null;
+        if (line.startsWith("#")) {
+          return (
+            <h5 key={i} className="pt-2 text-xs font-semibold uppercase tracking-wide text-slate-400 first:pt-0">
+              {line.replace(/^#+\s*/, "").replace(/^\d+\.\s*/, "")}
+            </h5>
+          );
+        }
+        if (/^[-*•]\s/.test(line)) {
+          return (
+            <p key={i} className="flex gap-2 pl-1">
+              <span className="text-slate-500">•</span>
+              <span>{bold(line.replace(/^[-*•]\s/, ""))}</span>
+            </p>
+          );
+        }
+        return <p key={i}>{bold(line)}</p>;
+      })}
+    </div>
+  );
+}
+
+export default function XaiExplanationDialog({
+  article,
+  analysis,
+  loading,
+  error,
+  onClose,
+  onRetry,
+}: XaiExplanationDialogProps) {
+  const open = article !== null;
+  const elapsed = useElapsed(loading);
+  const cls = analysis?.explainedClass ?? null;
+  const s = scheme(cls);
+
+  const words = useMemo(() => {
+    const list = [...(analysis?.limeWords ?? [])];
+    return list.sort((a, b) => Math.abs(s.value(b)) - Math.abs(s.value(a)));
+  }, [analysis, s]);
+  const maxAbs = Math.max(1e-9, ...words.map((w) => Math.abs(s.value(w))));
+  const byToken = useMemo(() => {
+    const m = new Map<string, LimeWord>();
+    words.forEach((w) => m.set(w.word.toLowerCase(), w));
+    return m;
+  }, [words]);
+
+  const tint = (w: LimeWord, alphaMax = 0.55) => {
+    const v = s.value(w);
+    const a = 0.12 + (Math.abs(v) / maxAbs) * (alphaMax - 0.12);
+    return `rgba(${v >= 0 ? s.pos.rgb : s.neg.rgb}, ${a.toFixed(2)})`;
   };
 
-  // Function to get sentiment icon
-  const getSentimentIcon = (sentiment: number) => {
-    if (sentiment > 0.1) return <TrendingUp className="h-4 w-4 text-green-500" />;
-    if (sentiment < -0.1) return <TrendingDown className="h-4 w-4 text-red-500" />;
-    return <Minus className="h-4 w-4 text-gray-500" />;
-  };
-
-  // Function to get sentiment label
-  const getSentimentLabel = (sentiment: number) => {
-    if (sentiment > 0.3) return 'Very Positive';
-    if (sentiment > 0.1) return 'Positive';
-    if (sentiment > -0.1) return 'Neutral';
-    if (sentiment > -0.3) return 'Negative';
-    return 'Very Negative';
-  };
-
-  // Function to render title with highlighted words
-  const renderHighlightedTitle = () => {
-    const words = title.split(/\s+/);
-    
-    return words.map((word, index) => {
-      const cleanWord = word.replace(/[^\w]/g, '').toLowerCase();
-      const limeWord = wordLimeMap.get(cleanWord);
-      
-      if (limeWord) {
-        const color = getWordColor(limeWord.limeValue, limeWord.importance);
-        return (
-          <span
-            key={index}
-            style={{
-              backgroundColor: color,
-              padding: '2px 4px',
-              borderRadius: '4px',
-              margin: '0 1px',
-              fontWeight: limeWord.importance > 0.5 ? 'bold' : 'normal',
-              cursor: 'pointer',
-              transition: 'all 0.2s ease'
-            }}
-            title={`XAI: ${limeWord.limeValue.toFixed(2)}, Importance: ${(limeWord.importance * 100).toFixed(2)}%`}
-            className="hover:scale-105"
-          >
-            {word}
-          </span>
-        );
-      }
-      
-      return <span key={index}>{word} </span>;
+  const renderText = (text: string) =>
+    text.split(/(\w+)/).map((part, i) => {
+      const w = /\w/.test(part) ? byToken.get(part.toLowerCase()) : undefined;
+      if (!w) return <Fragment key={i}>{part}</Fragment>;
+      const v = s.value(w);
+      return (
+        <mark
+          key={i}
+          className="rounded px-0.5 text-slate-50"
+          style={{ backgroundColor: tint(w), fontWeight: Math.abs(v) / maxAbs > 0.5 ? 600 : 400 }}
+          title={`${v >= 0 ? s.pos.label : s.neg.label}: ${v >= 0 ? "+" : ""}${v.toFixed(3)}`}
+        >
+          {part}
+        </mark>
+      );
     });
-  };
 
-  // Function to render content with highlighted words
-  const renderHighlightedContent = () => {
-    const words = content.split(/\s+/);
-    
-    return words.map((word, index) => {
-      const cleanWord = word.replace(/[^\w]/g, '').toLowerCase();
-      const limeWord = wordLimeMap.get(cleanWord);
-      
-      if (limeWord) {
-        const color = getWordColor(limeWord.limeValue, limeWord.importance);
-        return (
-          <span
-            key={index}
-            style={{
-              backgroundColor: color,
-              padding: '2px 4px',
-              borderRadius: '4px',
-              margin: '0 1px',
-              fontWeight: limeWord.importance > 0.5 ? 'bold' : 'normal',
-              cursor: 'pointer',
-              transition: 'all 0.2s ease'
-            }}
-            title={`XAI: ${limeWord.limeValue.toFixed(2)}, Importance: ${(limeWord.importance * 100).toFixed(2)}%`}
-            className="hover:scale-105"
-          >
-            {word}
-          </span>
-        );
-      }
-      
-      return <span key={index}>{word} </span>;
-    });
-  };
-
-  // Function to render content without highlighting (since content is mock)
-  const renderPlainContent = () => {
-    return <div className="bg-slate-50 dark:bg-slate-900 p-4 rounded-lg text-sm leading-relaxed">{content}</div>;
-  };
+  const body = analysis
+    ? analysis.content && analysis.content !== analysis.title
+      ? analysis.content
+      : ""
+    : "";
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <Card className="w-full max-w-4xl max-h-[90vh] overflow-hidden">
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <div className="flex items-center gap-2">
-            <CardTitle className="text-lg">XAI Sentiment Analysis</CardTitle>
-            <Badge variant="outline" className="flex items-center gap-1">
-              {getSentimentIcon(overallSentiment)}
-              {getSentimentLabel(overallSentiment)}
-            </Badge>
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto border-slate-800 bg-[#0f1524] p-0 text-slate-200">
+        <DialogHeader className="space-y-3 border-b border-slate-800 px-6 pb-4 pt-6 text-left">
+          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-violet-300">
+            <Brain className="h-3.5 w-3.5" />
+            Sentiment explanation · LIME on FinBERT
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-full p-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </CardHeader>
-        
-        <CardContent className="space-y-4 max-h-[70vh] overflow-y-auto">
-          {/* Article Title */}
-          <div>
-            <h3 className="font-semibold text-sm text-muted-foreground mb-2">Article Title</h3>
-            <div className="text-lg font-medium leading-relaxed">
-              {renderHighlightedTitle()}
+          <DialogTitle className="pr-8 text-lg font-semibold leading-snug text-slate-50">
+            {article?.title}
+          </DialogTitle>
+          <DialogDescription asChild>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-400">
+              {article?.source && (
+                <span className="flex items-center gap-1">
+                  <Newspaper className="h-3 w-3" /> {article.source}
+                </span>
+              )}
+              {article?.date && (
+                <span className="flex items-center gap-1">
+                  <CalendarDays className="h-3 w-3" /> {article.date}
+                </span>
+              )}
+              {article && <SentimentPill value={article.sentiment} label="FinBERT" />}
+              {cls && (
+                <span className="rounded-full border border-slate-700 px-2 py-0.5 text-slate-300">
+                  Explained class: <span className="font-medium capitalize text-slate-100">{cls}</span>
+                </span>
+              )}
+              {article?.url && (
+                <a
+                  href={article.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1 text-slate-400 hover:text-violet-300"
+                >
+                  Source article <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
             </div>
-          </div>
+          </DialogDescription>
+        </DialogHeader>
 
-          {/* Highlighted Content */}
-          <div>
-            <h3 className="font-semibold text-sm text-muted-foreground mb-2">Content Analysis</h3>
-            <div className="bg-slate-50 dark:bg-slate-900 p-4 rounded-lg text-sm leading-relaxed max-h-[40vh] overflow-y-auto">
-              {renderHighlightedContent()}
-            </div>
-          </div>
-
-          {/* Legend */}
-          <div>
-            <h3 className="font-semibold text-sm text-muted-foreground mb-2">Legend</h3>
-            <div className="flex flex-wrap gap-2 text-xs">
-              <div className="flex items-center gap-1">
-                <div className="w-3 h-3 bg-green-500 rounded"></div>
-                <span>Positive Impact</span>
+        <div className="space-y-6 px-6 pb-6 pt-5">
+          {loading && (
+            <div className="space-y-4" aria-live="polite">
+              <div className="flex items-start gap-3 rounded-lg border border-slate-800 bg-slate-900/60 p-4">
+                <Loader2 className="mt-0.5 h-5 w-5 animate-spin text-violet-400" />
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-slate-100">Computing explanation… {elapsed}s</p>
+                  <p className="text-xs text-slate-400">
+                    LIME re-scores ~120 reworded copies of the text with FinBERT to see which words move the
+                    prediction. This usually takes 30–60 seconds.
+                  </p>
+                </div>
               </div>
-              <div className="flex items-center gap-1">
-                <div className="w-3 h-3 bg-red-500 rounded"></div>
-                <span>Negative Impact</span>
-              </div>
-              <div className="flex items-center gap-1">
-                <div className="w-3 h-3 bg-gray-500 rounded"></div>
-                <span>Neutral Impact</span>
-              </div>
-              <div className="flex items-center gap-1">
-                <span className="font-bold">Bold</span>
-                <span>= High Importance</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Top Influential Words */}
-          <div>
-            <h3 className="font-semibold text-sm text-muted-foreground mb-2">Top Influential Words</h3>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-              {limeWords
-                .sort((a, b) => Math.abs(b.limeValue) - Math.abs(a.limeValue))
-                .slice(0, 9)
-                .map((word, index) => (
-                  <div
-                    key={index}
-                    className="flex items-center justify-between p-2 rounded border"
-                    style={{
-                      backgroundColor: getWordColor(word.limeValue, word.importance)
-                    }}
-                  >
-                    <span className="font-medium">{word.word}</span>
-                    <span className="text-xs">
-                      {word.limeValue > 0 ? '+' : ''}{word.limeValue.toFixed(2)}
-                    </span>
-                  </div>
-                ))}
-            </div>
-          </div>
-
-          {/* AI-Generated Insights: light panel + forced dark text (avoids inheriting modal foreground) */}
-          {aiInsights && (
-            <div>
-              <h3 className="font-semibold text-sm text-muted-foreground mb-2">AI-Generated Insights</h3>
-              <div className="bg-blue-50 p-4 rounded-lg border border-blue-200 text-slate-900">
-                <div className="flex items-start gap-2 mb-2">
-                  <div className="w-2 h-2 bg-blue-500 rounded-full mt-2 flex-shrink-0"></div>
-                  <div className="text-sm leading-relaxed text-slate-900">
-                    {aiInsights.split('\n').map((line, index) => (
-                      <p
-                        key={index}
-                        className="mb-2 last:mb-0 text-slate-900 whitespace-pre-wrap break-words"
-                      >
-                        {line || '\u00A0'}
-                      </p>
+              <div className="grid gap-4 md:grid-cols-2">
+                {[0, 1].map((k) => (
+                  <div key={k} className="space-y-2 rounded-lg border border-slate-800 p-4">
+                    {[90, 75, 82, 60, 70].map((w, j) => (
+                      <div key={j} className="h-3 animate-pulse rounded bg-slate-800" style={{ width: `${w}%` }} />
                     ))}
                   </div>
-                </div>
+                ))}
               </div>
             </div>
           )}
-        </CardContent>
-      </Card>
-    </div>
+
+          {!loading && error && (
+            <div className="flex items-start justify-between gap-4 rounded-lg border border-red-900/60 bg-red-950/30 p-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-5 w-5 text-red-400" />
+                <div>
+                  <p className="text-sm font-medium text-red-200">The explanation could not be computed</p>
+                  <p className="mt-1 text-xs text-red-300/80">{error}</p>
+                </div>
+              </div>
+              <Button size="sm" variant="outline" onClick={onRetry} className="shrink-0 border-red-800 bg-transparent">
+                <RotateCw className="mr-1.5 h-3.5 w-3.5" /> Retry
+              </Button>
+            </div>
+          )}
+
+          {!loading && !error && analysis && (
+            <>
+              <p className="text-sm text-slate-400">{s.caption}</p>
+
+              <div className="grid gap-6 lg:grid-cols-5">
+                <section className="lg:col-span-3">
+                  <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    Text with word attributions
+                  </h4>
+                  <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4 text-sm leading-7 text-slate-300">
+                    <p className="font-medium text-slate-100">{renderText(analysis.title)}</p>
+                    {body && <p className="mt-2">{renderText(body)}</p>}
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-4 text-xs text-slate-400">
+                    <span className="flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: `rgb(${s.pos.rgb})` }} />
+                      {s.pos.label}
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: `rgb(${s.neg.rgb})` }} />
+                      {s.neg.label}
+                    </span>
+                    <span>Stronger colour = larger effect</span>
+                  </div>
+                </section>
+
+                <section className="lg:col-span-2">
+                  <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    Strongest words
+                  </h4>
+                  <ul className="space-y-1.5">
+                    {words.slice(0, 10).map((w) => {
+                      const v = s.value(w);
+                      const pct = (Math.abs(v) / maxAbs) * 50;
+                      return (
+                        <li key={w.word} className="grid grid-cols-[6.5rem_1fr_3.5rem] items-center gap-2 text-xs">
+                          <span className="truncate font-medium text-slate-200" title={w.word}>
+                            {w.word}
+                          </span>
+                          <span className="relative h-2 rounded-full bg-slate-800">
+                            <span className="absolute left-1/2 top-[-2px] h-3 w-px bg-slate-600" />
+                            <span
+                              className="absolute top-0 h-2 rounded-full"
+                              style={{
+                                backgroundColor: `rgb(${v >= 0 ? s.pos.rgb : s.neg.rgb})`,
+                                width: `${pct}%`,
+                                left: v >= 0 ? "50%" : `${50 - pct}%`,
+                              }}
+                            />
+                          </span>
+                          <span className="text-right tabular-nums text-slate-400">
+                            {v >= 0 ? "+" : ""}
+                            {v.toFixed(3)}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              </div>
+
+              {analysis.aiInsights && (
+                <section className="rounded-lg border border-slate-800 bg-slate-900/40 p-4">
+                  <h4 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    AI summary
+                    <span className="rounded-full border border-slate-700 px-1.5 py-px text-[10px] normal-case tracking-normal text-slate-500">
+                      generated from the attributions above
+                    </span>
+                  </h4>
+                  <SummaryMarkdown text={analysis.aiInsights} />
+                </section>
+              )}
+
+              <p className="text-[11px] leading-relaxed text-slate-500">
+                LIME gives a local approximation of how FinBERT behaves on this text. It explains the model's
+                reading, not the company's prospects, and is not investment advice.
+              </p>
+            </>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
-} 
+}

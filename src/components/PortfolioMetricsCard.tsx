@@ -6,6 +6,12 @@ import { AlertTriangle, BarChart, TrendingUp, Activity, ShieldAlert, Info, Circl
 import { HoverCard, HoverCardTrigger, HoverCardContent } from "@/components/ui/hover-card";
 import { Tooltip, TooltipProvider, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 
+/** VaR is a negative % loss; 0 means the model has no value for this selection. */
+function formatVaR(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v) || v === 0) return "n/a";
+  return `−${Math.abs(v).toFixed(2)}%`;
+}
+
 interface PortfolioMetricsCardProps {
   selectedAssets: string[];
   weights: Record<string, number>;
@@ -266,7 +272,7 @@ export default function PortfolioMetricsCard({
                           </div>
                         </div>
                         <p className="text-sm font-semibold text-dashboard-negative">
-                          -{metrics.parametricVaR95.toFixed(2)}%
+                          {formatVaR(metrics.parametricVaR95)}
                         </p>
                       </div>
                     </HoverCardTrigger>
@@ -297,7 +303,7 @@ export default function PortfolioMetricsCard({
                           </div>
                         </div>
                         <p className="text-sm font-semibold text-dashboard-negative">
-                          -{metrics.monteCarloVaR95.toFixed(2)}%
+                          {formatVaR(metrics.monteCarloVaR95)}
                         </p>
                       </div>
                     </HoverCardTrigger>
@@ -328,7 +334,7 @@ export default function PortfolioMetricsCard({
                           </div>
                         </div>
                         <p className="text-sm font-semibold text-dashboard-negative">
-                          -{metrics.deepVaR95.toFixed(2)}%
+                          {formatVaR(metrics.deepVaR95)}
                         </p>
                       </div>
                     </HoverCardTrigger>
@@ -352,20 +358,20 @@ export default function PortfolioMetricsCard({
                     <HoverCardTrigger className="w-full">
                       <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
                         <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">BLNNVaR</p>
+                          <p className="text-xs text-muted-foreground">BCPNN VaR</p>
                           <div className="flex items-center">
                             <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
                             <span className="text-xs font-medium text-red-400">{backtesting.blnnVaR95?.breachCount || 0}</span>
                           </div>
                         </div>
                         <p className="text-sm font-semibold text-dashboard-negative">
-                          -{metrics.blnnVaR95.toFixed(2)}%
+                          {formatVaR(metrics.blnnVaR95)}
                         </p>
                       </div>
                     </HoverCardTrigger>
                     <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">BLNNVaR (95%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">Value at Risk using Bayesian LSTM Neural Network at 95% confidence level.</p>
+                      <h4 className="text-sm font-medium mb-2">BCPNN VaR (95%)</h4>
+                      <p className="text-xs text-muted-foreground mb-3">BCPNN VaR from the EXTRA-BRAIN UC2 brain-like model at 95% confidence. The model is trained on single stocks, so it is not computed for portfolios.</p>
                       <div className="space-y-2">
                         <div className="flex justify-between items-center text-xs">
                           <span>Breaches:</span>
@@ -411,7 +417,7 @@ export default function PortfolioMetricsCard({
                           </div>
                         </div>
                         <p className="text-sm font-semibold text-dashboard-negative">
-                          -{metrics.parametricVaR99.toFixed(2)}%
+                          {formatVaR(metrics.parametricVaR99)}
                         </p>
                       </div>
                     </HoverCardTrigger>
@@ -442,7 +448,7 @@ export default function PortfolioMetricsCard({
                           </div>
                         </div>
                         <p className="text-sm font-semibold text-dashboard-negative">
-                          -{metrics.monteCarloVaR99.toFixed(2)}%
+                          {formatVaR(metrics.monteCarloVaR99)}
                         </p>
                       </div>
                     </HoverCardTrigger>
@@ -473,7 +479,7 @@ export default function PortfolioMetricsCard({
                           </div>
                         </div>
                         <p className="text-sm font-semibold text-dashboard-negative">
-                          -{metrics.deepVaR99.toFixed(2)}%
+                          {formatVaR(metrics.deepVaR99)}
                         </p>
                       </div>
                     </HoverCardTrigger>
@@ -497,20 +503,20 @@ export default function PortfolioMetricsCard({
                     <HoverCardTrigger className="w-full">
                       <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
                         <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">BLNNVaR</p>
+                          <p className="text-xs text-muted-foreground">BCPNN VaR</p>
                           <div className="flex items-center">
                             <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
                             <span className="text-xs font-medium text-red-400">{backtesting.blnnVaR99?.breachCount || 0}</span>
                           </div>
                         </div>
                         <p className="text-sm font-semibold text-dashboard-negative">
-                          -{metrics.blnnVaR99.toFixed(2)}%
+                          {formatVaR(metrics.blnnVaR99)}
                         </p>
                       </div>
                     </HoverCardTrigger>
                     <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">BLNNVaR (99%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">Value at Risk using Bayesian LSTM Neural Network at 99% confidence level.</p>
+                      <h4 className="text-sm font-medium mb-2">BCPNN VaR (99%)</h4>
+                      <p className="text-xs text-muted-foreground mb-3">BCPNN VaR from the EXTRA-BRAIN UC2 brain-like model at 99% confidence. The model is trained on single stocks, so it is not computed for portfolios.</p>
                       <div className="space-y-2">
                         <div className="flex justify-between items-center text-xs">
                           <span>Breaches:</span>

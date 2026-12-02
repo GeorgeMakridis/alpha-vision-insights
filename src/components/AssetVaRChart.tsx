@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { apiService } from "@/services/api";
+import { apiService, type IntrinsicXaiResult } from "@/services/api";
 import { useState, useEffect } from "react";
 import { 
   Area, 
@@ -15,6 +15,7 @@ import {
 import { CardGradient } from "./ui/card-gradient";
 import { Checkbox } from "./ui/checkbox";
 import { Label } from "./ui/label";
+import { Button } from "./ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { 
   Tooltip as UITooltip, 
@@ -22,10 +23,25 @@ import {
   TooltipTrigger, 
   TooltipContent 
 } from "./ui/tooltip";
-import { Info, CircleDashed } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
+import { Sparkles, Loader2 } from "lucide-react";
 import { Link } from "react-router-dom";
-import ModelBadge from "@/components/legal/ModelBadge";
-import type { ModelLabelKey } from "@/constants/modelLabels";
+import { MODEL_LABELS, type ModelLabelKey } from "@/constants/modelLabels";
+import { CardSkeleton, EmptyState, SectionHeader } from "@/components/layout/Section";
+
+/** "2026-11-24" -> "Nov 24" for compact axis ticks. */
+export function shortDate(value: unknown): string {
+  const s = String(value ?? "").slice(0, 10);
+  const d = new Date(`${s}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return s;
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
 
 const VAR_METHOD_LABEL: Partial<Record<string, ModelLabelKey>> = {
   deepVaR95: "deepVaR",
@@ -68,6 +84,10 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
     'deepVaR95',
     'blnnVaR95',
   ]);
+  const [intrinsicOpen, setIntrinsicOpen] = useState(false);
+  const [intrinsicLoading, setIntrinsicLoading] = useState(false);
+  const [intrinsicError, setIntrinsicError] = useState<string | null>(null);
+  const [intrinsicResult, setIntrinsicResult] = useState<IntrinsicXaiResult | null>(null);
   
   // Sync local state with prop when it changes from parent (only if different to avoid loops)
   useEffect(() => {
@@ -92,15 +112,22 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
     enabled: !!safeTicker && !!selectedDays,
   });
 
+  const { data: meta } = useQuery({
+    queryKey: ['data-meta'],
+    queryFn: () => apiService.getMeta(),
+    staleTime: 60_000,
+  });
+  const bxaiReady = Boolean(meta?.bxai_available);
+
   const varMethods: VaRMethod[] = [
     { key: 'parametricVaR95', name: 'Parametric VaR 95%', color: '#ef4444', confidence: '95' },
     { key: 'monteCarloVaR95', name: 'Monte Carlo VaR 95%', color: '#f97316', confidence: '95' },
     { key: 'deepVaR95', name: 'Deep VaR 95%', color: '#eab308', confidence: '95' },
-    { key: 'blnnVaR95', name: 'BLNNVaR 95%', color: '#10b981', confidence: '95' },
+    { key: 'blnnVaR95', name: 'BCPNN VaR 95%', color: '#10b981', confidence: '95' },
     { key: 'parametricVaR99', name: 'Parametric VaR 99%', color: '#ec4899', confidence: '99' },
     { key: 'monteCarloVaR99', name: 'Monte Carlo VaR 99%', color: '#8b5cf6', confidence: '99' },
     { key: 'deepVaR99', name: 'Deep VaR 99%', color: '#06b6d4', confidence: '99' },
-    { key: 'blnnVaR99', name: 'BLNNVaR 99%', color: '#14b8a6', confidence: '99' }
+    { key: 'blnnVaR99', name: 'BCPNN VaR 99%', color: '#14b8a6', confidence: '99' }
   ];
 
   useEffect(() => {
@@ -159,24 +186,20 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
 
   if (varTimeSeriesError) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-dashboard-negative">Error loading VaR data: {varTimeSeriesError.message}</p>
+      <CardGradient>
+        <EmptyState tone="error" title="VaR data could not be loaded" detail={varTimeSeriesError.message} />
       </CardGradient>
     );
   }
 
   if (varTimeSeriesLoading) {
-    return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">Loading VaR analysis...</p>
-      </CardGradient>
-    );
+    return <CardSkeleton chart />;
   }
 
   if (!chartData || chartData.length === 0) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">No data available for {safeTicker || 'selected asset'}</p>
+      <CardGradient>
+        <EmptyState title={`No VaR data for ${safeTicker || "this asset"}`} />
       </CardGradient>
     );
   }
@@ -185,8 +208,8 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
   const prices = chartData.map((d: any) => d?.price).filter((p: any) => typeof p === 'number' && !isNaN(p));
   if (prices.length === 0) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">Invalid price data for {safeTicker || 'selected asset'}</p>
+      <CardGradient>
+        <EmptyState title={`No valid prices for ${safeTicker || "this asset"}`} />
       </CardGradient>
     );
   }
@@ -207,34 +230,83 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
     return `$${value.toFixed(2)}`;
   };
 
+  const handleIntrinsicXai = async () => {
+    if (!safeTicker) return;
+    setIntrinsicOpen(true);
+    setIntrinsicLoading(true);
+    setIntrinsicError(null);
+    setIntrinsicResult(null);
+    try {
+      const lastDate = chartData.length
+        ? String(chartData[chartData.length - 1]?.date || "").slice(0, 10)
+        : undefined;
+      const result = await apiService.getIntrinsicXai(
+        safeTicker,
+        lastDate || undefined,
+      );
+      setIntrinsicResult(result);
+    } catch (err) {
+      setIntrinsicError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIntrinsicLoading(false);
+    }
+  };
+
+  const pct = (value: unknown) => {
+    const n = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(n)) return "—";
+    return `${(n * 100).toFixed(2)}%`;
+  };
+
   return (
-    <CardGradient className="h-[500px]">
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-lg font-medium">Price & VaR Analysis</h3>
-            <TooltipProvider>
+    <CardGradient>
+      <SectionHeader
+        title="Price & Value-at-Risk"
+        description={
+          <>
+            Each line is the price level a one-day loss should breach only 5% (or 1%) of the time, according to
+            that model. Model estimates only ·{" "}
+            <Link to="/methodology#deepvar" className="text-violet-300 underline-offset-2 hover:underline">
+              Methodology
+            </Link>
+          </>
+        }
+        className="mb-4"
+        aside={
+      <div className="flex flex-wrap items-center gap-3">
+          <TooltipProvider>
             <UITooltip>
               <TooltipTrigger asChild>
-                <Info className="h-4 w-4 text-muted-foreground cursor-help" />
+                <span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!safeTicker || !bxaiReady || intrinsicLoading}
+                    onClick={handleIntrinsicXai}
+                    className="h-9 gap-1.5 border-slate-700 bg-slate-900/80"
+                  >
+                    {intrinsicLoading ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    Intrinsic XAI
+                  </Button>
+                </span>
               </TooltipTrigger>
               <TooltipContent className="max-w-xs">
-                <p>Value at Risk (VaR) shows the expected maximum loss with a specific confidence level. The VaR lines represent price thresholds that should be breached only in rare cases.</p>
+                <p>
+                  {bxaiReady
+                    ? "Explain the latest BCPNN VaR forecast from inside the model: which days of the 252-day window pushed the risk up or down."
+                    : "Intrinsic XAI is offline. Start the extra-brain-intrinsic service to explain BCPNN VaR forecasts."}
+                </p>
               </TooltipContent>
             </UITooltip>
           </TooltipProvider>
-          </div>
-          <p className="text-xs text-slate-500">
-            Model-based estimates only ·{" "}
-            <Link to="/methodology#deepvar" className="text-dashboard-accent underline">
-              Methodology
-            </Link>
-          </p>
-        </div>
-        <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
-            <Label htmlFor="period-select" className="text-sm text-muted-foreground">
-              Period:
+            <Label htmlFor="period-select" className="text-xs text-slate-400">
+              Period
             </Label>
             <Select 
               value={selectedDays.toString()} 
@@ -246,7 +318,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
                 }
               }}
             >
-              <SelectTrigger id="period-select" className="w-[120px]">
+              <SelectTrigger id="period-select" className="h-9 w-[110px] border-slate-700 bg-slate-900/80">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -260,73 +332,153 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
               </SelectContent>
             </Select>
           </div>
-        </div>
       </div>
-      
-      <div className="flex flex-wrap gap-4 mb-4">
-        {varMethods.map((method) => (
-          <div key={method.key} className="flex items-center space-x-2">
-            <Checkbox 
-              id={method.key} 
-              checked={selectedVaRMethods.includes(method.key)}
-              onCheckedChange={() => toggleVaRMethod(method.key)}
-              className="data-[state=checked]:bg-[color:var(--method-color)] data-[state=checked]:border-[color:var(--method-color)]"
-              style={{ '--method-color': method.color } as React.CSSProperties}
-            />
-            <TooltipProvider>
-              <UITooltip>
-                <TooltipTrigger asChild>
-                  <div className="flex items-center gap-1">
-                    <Label 
-                      htmlFor={method.key}
-                      className="text-sm cursor-pointer"
-                    >
-                      {method.name}
-                    </Label>
-                    {VAR_METHOD_LABEL[method.key] && (
-                      <ModelBadge kind={VAR_METHOD_LABEL[method.key]!} />
-                    )}
-                    <CircleDashed className="h-3 w-3 text-muted-foreground" />
-                  </div>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p className="text-xs font-medium">{method.name}</p>
-                  <p className="text-xs mt-1">
-                    {method.confidence === '95' 
-                      ? 'Expected to be exceeded 5% of the time (1.25 days per month)'
-                      : 'Expected to be exceeded 1% of the time (2.5 days per year)'}
+        }
+      />
+
+      <Dialog open={intrinsicOpen} onOpenChange={setIntrinsicOpen}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Intrinsic VaR XAI — {safeTicker}</DialogTitle>
+            <DialogDescription>
+              BCPNN-intrinsic explanation of the UC2 VaR window (not FinBERT LIME).
+            </DialogDescription>
+          </DialogHeader>
+          {intrinsicLoading && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground py-8 justify-center">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Computing explanation (first call can take ~20–60s)…
+            </div>
+          )}
+          {intrinsicError && (
+            <p className="text-sm text-red-400 py-4">{intrinsicError}</p>
+          )}
+          {intrinsicResult && !intrinsicLoading && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+                <div>
+                  <p className="text-muted-foreground text-xs">Window end</p>
+                  <p className="font-medium">{intrinsicResult.end || "—"}</p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground text-xs">VaR 95%</p>
+                  <p className="font-medium">{pct(intrinsicResult.summary?.var95)}</p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground text-xs">VaR 99%</p>
+                  <p className="font-medium">{pct(intrinsicResult.summary?.var99)}</p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground text-xs">Source</p>
+                  <p className="font-medium">
+                    {intrinsicResult.source || "—"}
+                    {intrinsicResult.elapsed_s != null
+                      ? ` · ${Number(intrinsicResult.elapsed_s).toFixed(1)}s`
+                      : ""}
                   </p>
-                </TooltipContent>
-              </UITooltip>
-            </TooltipProvider>
-          </div>
-        ))}
-      </div>
+                </div>
+              </div>
+              {intrinsicResult.summary?.share_last_14_days != null && (
+                <p className="text-sm text-muted-foreground">
+                  Share of push from last 14 days:{" "}
+                  <span className="text-foreground font-medium">
+                    {pct(intrinsicResult.summary.share_last_14_days)}
+                  </span>
+                </p>
+              )}
+              <div className="space-y-4">
+                {Object.entries(intrinsicResult.figures || {}).map(([name, path]) => (
+                  <div key={name} className="space-y-1">
+                    <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                      {name.replace(/_/g, " ")}
+                    </p>
+                    <img
+                      src={apiService.intrinsicXaiFigureUrl(path)}
+                      alt={`${name} figure`}
+                      className="w-full rounded border border-border bg-white"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
       
+      <TooltipProvider delayDuration={200}>
+        <div className="mb-4 space-y-2">
+          {(["95", "99"] as const).map((conf) => (
+            <div key={conf} className="flex flex-wrap items-center gap-2">
+              <span className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                {conf}% VaR
+              </span>
+              {varMethods
+                .filter((m) => m.confidence === conf)
+                .map((method) => {
+                  const on = selectedVaRMethods.includes(method.key);
+                  const label = VAR_METHOD_LABEL[method.key];
+                  return (
+                    <UITooltip key={method.key}>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          onClick={() => toggleVaRMethod(method.key)}
+                          aria-pressed={on}
+                          className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors ${
+                            on
+                              ? "border-slate-600 bg-slate-800 text-slate-100"
+                              : "border-slate-800 text-slate-500 hover:border-slate-700 hover:text-slate-300"
+                          }`}
+                        >
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: on ? method.color : "transparent", border: `1.5px solid ${method.color}` }}
+                          />
+                          {method.name.replace(/ 9[59]%$/, "")}
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-xs">
+                        <p className="text-xs font-medium">
+                          {method.name}
+                          {label ? ` · ${MODEL_LABELS[label].badge}` : ""}
+                        </p>
+                        {label && <p className="mt-1 text-xs text-muted-foreground">{MODEL_LABELS[label].tooltip}</p>}
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {conf === "95"
+                            ? "Should be breached on about 5% of days (≈1 day a month)."
+                            : "Should be breached on about 1% of days (≈2–3 days a year)."}
+                        </p>
+                      </TooltipContent>
+                    </UITooltip>
+                  );
+                })}
+            </div>
+          ))}
+        </div>
+      </TooltipProvider>
+
       <div className="h-[380px]">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-            <XAxis 
-              dataKey="date" 
-              stroke="#9CA3AF"
-              tick={{ fill: '#9CA3AF' }} 
-              tickLine={{ stroke: '#4B5563' }}
+          <ComposedChart data={chartData} margin={{ top: 8, right: 16, left: 4, bottom: 4 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" vertical={false} />
+            <XAxis
+              dataKey="date"
+              stroke="#334155"
+              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              tickLine={false}
+              tickFormatter={shortDate}
+              minTickGap={36}
+              tickMargin={8}
             />
-            <YAxis 
+            <YAxis
               yAxisId="left"
               domain={[priceMin, priceMax]}
-              stroke="#9CA3AF"
-              tick={{ fill: '#9CA3AF' }}
-              tickLine={{ stroke: '#4B5563' }}
+              stroke="#334155"
+              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
               tickFormatter={formatYAxisValue}
-              label={{ 
-                value: 'Price ($)', 
-                angle: -90, 
-                position: 'insideLeft', 
-                fill: '#9CA3AF',
-                style: { textAnchor: 'middle', fontSize: '12px' }
-              }}
+              width={56}
             />
             <Tooltip 
               contentStyle={{ backgroundColor: '#1A1F2C', borderColor: '#4B5563' }}
@@ -356,8 +508,8 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
                   const dataPoint = chartData.find((d: any) => d.date === label);
                   
                   return (
-                    <div className="bg-[#1A1F2C] border border-[#4B5563] rounded-lg p-3 shadow-lg min-w-[200px]">
-                      <p className="text-[#E5E7EB] font-medium mb-2">{label}</p>
+                    <div className="min-w-[200px] rounded-lg border border-slate-700 bg-slate-900/95 p-3 shadow-xl backdrop-blur">
+                      <p className="mb-2 text-xs font-medium text-slate-300">{String(label).slice(0, 10)}</p>
                       <div className="space-y-1.5">
                         {filteredPayload.map((entry: any, index: number) => {
                           return (
@@ -373,24 +525,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
                 return null;
               }}
             />
-            <Legend 
-              verticalAlign="top"
-              height={80}
-              wrapperStyle={{ paddingTop: '10px', paddingBottom: '10px' }}
-              formatter={(value) => {
-                // Shorten VaR method names for better display
-                if (value.includes('Parametric VaR 95%')) return 'Parametric 95%';
-                if (value.includes('Monte Carlo VaR 95%')) return 'Monte Carlo 95%';
-                if (value.includes('Deep VaR 95%')) return 'Deep VaR 95%';
-                if (value.includes('BLNNVaR 95%')) return 'BLNNVaR 95%';
-                if (value.includes('Parametric VaR 99%')) return 'Parametric 99%';
-                if (value.includes('Monte Carlo VaR 99%')) return 'Monte Carlo 99%';
-                if (value.includes('Deep VaR 99%')) return 'Deep VaR 99%';
-                if (value.includes('BLNNVaR 99%')) return 'BLNNVaR 99%';
-                return value;
-              }}
-            />
-            <Line 
+            <Line
               yAxisId="left" 
               type="natural" 
               dataKey="price" 
@@ -487,7 +622,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
                 yAxisId="left" 
                 type="natural" 
                 dataKey="blnnVaR95Line" 
-                name="BLNNVaR 95%" 
+                name="BCPNN VaR 95%" 
                 stroke="#10b981" 
                 dot={false}
                 strokeDasharray="3 3" 
@@ -499,7 +634,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
                 yAxisId="left" 
                 type="natural" 
                 dataKey="blnnVaR99Line" 
-                name="BLNNVaR 99%" 
+                name="BCPNN VaR 99%" 
                 stroke="#14b8a6" 
                 dot={false}
                 strokeDasharray="3 3" 

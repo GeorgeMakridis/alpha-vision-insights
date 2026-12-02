@@ -9,9 +9,15 @@ RUN apt-get update && apt-get install -y \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements and install Python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Copy requirements and install Python dependencies.
+# torch comes from the CPU-only index first: the default PyPI wheel pulls
+# several GB of NVIDIA CUDA libraries that this container never uses.
+# constraints.txt pins every other package to the last known-good versions.
+ARG TORCH_VERSION=2.15.0
+COPY requirements.txt constraints.txt ./
+RUN pip install --no-cache-dir "torch==${TORCH_VERSION}" \
+        --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
 # Copy application code
 COPY . .

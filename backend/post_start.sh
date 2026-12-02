@@ -104,6 +104,13 @@ if [ "$NEED_DEEPVAR" = true ]; then
     fi
 fi
 
+# ── 2b. BCPNN VaR (daily line from the BCPNN VaR API) ────────────
+if [ -n "${BCPNN_VAR_API_URL:-}" ]; then
+    echo ""
+    echo "🧠 Updating BCPNN VaR (first run backfills ~${BCPNN_VAR_BACKFILL_DAYS:-260} days per ticker)..."
+    python /app/compute_bcpnn_var.py || echo "⚠️  BCPNN VaR update failed, continuing"
+fi
+
 # ── 3. Old VaR cache format ──────────────────────────────────────
 VAR_CACHE_DIR="/app/data/var_cache"
 if [ -d "$VAR_CACHE_DIR" ]; then

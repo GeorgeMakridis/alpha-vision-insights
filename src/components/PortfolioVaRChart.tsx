@@ -1,7 +1,9 @@
 import { CardGradient } from "@/components/ui/card-gradient";
 import { useQuery } from "@tanstack/react-query";
 import { apiService } from "@/services/api";
-import { AlertTriangle, Info, CircleDashed } from "lucide-react";
+import { CardSkeleton, EmptyState, SectionHeader } from "@/components/layout/Section";
+import { shortDate } from "./AssetVaRChart";
+import { MODEL_LABELS } from "@/constants/modelLabels";
 import { useState, useEffect } from "react";
 import { 
   Area, 
@@ -72,7 +74,6 @@ export default function PortfolioVaRChart({
     'parametricVaR95',
     'monteCarloVaR95',
     'deepVaR95',
-    'blnnVaR95',
   ]);
   
   // Sync local state with prop when it changes from parent
@@ -99,11 +100,10 @@ export default function PortfolioVaRChart({
     { key: 'parametricVaR95', name: 'Parametric VaR 95%', color: '#ef4444', confidence: '95' },
     { key: 'monteCarloVaR95', name: 'Monte Carlo VaR 95%', color: '#f97316', confidence: '95' },
     { key: 'deepVaR95', name: 'Deep VaR 95%', color: '#eab308', confidence: '95' },
-    { key: 'blnnVaR95', name: 'BLNNVaR 95%', color: '#10b981', confidence: '95' },
+    // BCPNN VaR is a single-stock model; it is not offered for portfolios.
     { key: 'parametricVaR99', name: 'Parametric VaR 99%', color: '#ec4899', confidence: '99' },
     { key: 'monteCarloVaR99', name: 'Monte Carlo VaR 99%', color: '#8b5cf6', confidence: '99' },
     { key: 'deepVaR99', name: 'Deep VaR 99%', color: '#06b6d4', confidence: '99' },
-    { key: 'blnnVaR99', name: 'BLNNVaR 99%', color: '#14b8a6', confidence: '99' }
   ];
 
   useEffect(() => {
@@ -156,33 +156,26 @@ export default function PortfolioVaRChart({
 
   if (selectedAssets.length === 0) {
     return (
-      <CardGradient className="h-[400px] flex flex-col items-center justify-center">
-        <AlertTriangle className="h-8 w-8 text-yellow-500 mb-2" />
-        <p className="text-muted-foreground">Please select at least one asset</p>
+      <CardGradient>
+        <EmptyState title="Add at least one holding to see portfolio VaR" />
       </CardGradient>
     );
   }
 
-  if (varTimeSeriesLoading) {
-    return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">Loading portfolio VaR analysis...</p>
-      </CardGradient>
-    );
-  }
+  if (varTimeSeriesLoading) return <CardSkeleton chart />;
 
   if (varTimeSeriesError) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-dashboard-negative">Error loading VaR data: {varTimeSeriesError.message}</p>
+      <CardGradient>
+        <EmptyState tone="error" title="Portfolio VaR could not be loaded" detail={varTimeSeriesError.message} />
       </CardGradient>
     );
   }
 
   if (!chartData || chartData.length === 0) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">No portfolio data available</p>
+      <CardGradient>
+        <EmptyState title="No portfolio data for this selection" />
       </CardGradient>
     );
   }
@@ -190,8 +183,8 @@ export default function PortfolioVaRChart({
   const prices = chartData.map((d: any) => d?.price).filter((p: any) => typeof p === 'number' && !isNaN(p));
   if (prices.length === 0) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">Invalid price data for portfolio</p>
+      <CardGradient>
+        <EmptyState title="No valid portfolio values" />
       </CardGradient>
     );
   }
@@ -211,33 +204,23 @@ export default function PortfolioVaRChart({
   };
 
   return (
-    <CardGradient className="h-[500px]">
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-lg font-medium">Portfolio Price & VaR Analysis</h3>
-            <TooltipProvider>
-          <UITooltip>
-            <TooltipTrigger asChild>
-              <Info className="h-4 w-4 text-muted-foreground cursor-help" />
-            </TooltipTrigger>
-            <TooltipContent className="max-w-xs">
-                <p>Value at Risk (VaR) shows the expected maximum loss with a specific confidence level. The VaR lines represent price thresholds that should be breached only in rare cases.</p>
-              </TooltipContent>
-            </UITooltip>
-          </TooltipProvider>
-          </div>
-          <p className="text-xs text-slate-500">
-            Model-based estimates only ·{" "}
-            <Link to="/methodology#deepvar" className="text-dashboard-accent underline">
+    <CardGradient>
+      <SectionHeader
+        title="Portfolio value & Value-at-Risk"
+        description={
+          <>
+            Weighted portfolio value with each model's one-day VaR level. BCPNN VaR is trained on single stocks and
+            is not shown for portfolios. Model estimates only ·{" "}
+            <Link to="/methodology#deepvar" className="text-violet-300 underline-offset-2 hover:underline">
               Methodology
             </Link>
-          </p>
-        </div>
-        <div className="flex items-center gap-4">
+          </>
+        }
+        className="mb-4"
+        aside={
           <div className="flex items-center gap-2">
-            <Label htmlFor="portfolio-period-select" className="text-sm text-muted-foreground">
-              Period:
+            <Label htmlFor="portfolio-period-select" className="text-xs text-slate-400">
+              Period
             </Label>
             <Select 
               value={selectedDays.toString()} 
@@ -249,7 +232,7 @@ export default function PortfolioVaRChart({
                 }
               }}
             >
-              <SelectTrigger id="portfolio-period-select" className="w-[120px]">
+              <SelectTrigger id="portfolio-period-select" className="h-9 w-[110px] border-slate-700 bg-slate-900/80">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -263,73 +246,78 @@ export default function PortfolioVaRChart({
               </SelectContent>
             </Select>
           </div>
+        }
+      />
+
+      <TooltipProvider delayDuration={200}>
+        <div className="mb-4 space-y-2">
+          {(["95", "99"] as const).map((conf) => (
+            <div key={conf} className="flex flex-wrap items-center gap-2">
+              <span className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                {conf}% VaR
+              </span>
+              {varMethods
+                .filter((m) => m.confidence === conf)
+                .map((method) => {
+                  const on = selectedVaRMethods.includes(method.key);
+                  const label = VAR_METHOD_LABEL[method.key];
+                  return (
+                    <UITooltip key={method.key}>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          onClick={() => toggleVaRMethod(method.key)}
+                          aria-pressed={on}
+                          className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors ${
+                            on
+                              ? "border-slate-600 bg-slate-800 text-slate-100"
+                              : "border-slate-800 text-slate-500 hover:border-slate-700 hover:text-slate-300"
+                          }`}
+                        >
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: on ? method.color : "transparent", border: `1.5px solid ${method.color}` }}
+                          />
+                          {method.name.replace(/ 9[59]%$/, "")}
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-xs">
+                        <p className="text-xs font-medium">
+                          {method.name}
+                          {label ? ` · ${MODEL_LABELS[label].badge}` : ""}
+                        </p>
+                        {label && <p className="mt-1 text-xs text-muted-foreground">{MODEL_LABELS[label].tooltip}</p>}
+                      </TooltipContent>
+                    </UITooltip>
+                  );
+                })}
+            </div>
+          ))}
         </div>
-      </div>
-      
-      <div className="flex flex-wrap gap-4 mb-4">
-        {varMethods.map((method) => (
-          <div key={method.key} className="flex items-center space-x-2">
-            <Checkbox 
-              id={method.key} 
-              checked={selectedVaRMethods.includes(method.key)}
-              onCheckedChange={() => toggleVaRMethod(method.key)}
-              className="data-[state=checked]:bg-[color:var(--method-color)] data-[state=checked]:border-[color:var(--method-color)]"
-              style={{ '--method-color': method.color } as React.CSSProperties}
-            />
-            <TooltipProvider>
-              <UITooltip>
-                <TooltipTrigger asChild>
-                  <div className="flex items-center gap-1">
-                    <Label 
-                      htmlFor={method.key}
-                      className="text-sm cursor-pointer"
-                    >
-                      {method.name}
-                    </Label>
-                    {VAR_METHOD_LABEL[method.key] && (
-                      <ModelBadge kind={VAR_METHOD_LABEL[method.key]!} />
-                    )}
-                    <CircleDashed className="h-3 w-3 text-muted-foreground" />
-                  </div>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p className="text-xs font-medium">{method.name}</p>
-                  <p className="text-xs mt-1">
-                    {method.confidence === '95' 
-                      ? 'Expected to be exceeded 5% of the time (1.25 days per month)'
-                      : 'Expected to be exceeded 1% of the time (2.5 days per year)'}
-                  </p>
-                </TooltipContent>
-              </UITooltip>
-            </TooltipProvider>
-          </div>
-        ))}
-      </div>
-      
+      </TooltipProvider>
+
       <div className="h-[380px]">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-            <XAxis 
-              dataKey="date" 
-              stroke="#9CA3AF"
-              tick={{ fill: '#9CA3AF' }} 
-              tickLine={{ stroke: '#4B5563' }}
+          <ComposedChart data={chartData} margin={{ top: 8, right: 16, left: 4, bottom: 4 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" vertical={false} />
+            <XAxis
+              dataKey="date"
+              stroke="#334155"
+              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              tickLine={false}
+              tickFormatter={shortDate}
+              minTickGap={36}
+              tickMargin={8}
             />
-            <YAxis 
+            <YAxis
               yAxisId="left"
               domain={[priceMin, priceMax]}
-              stroke="#9CA3AF"
-              tick={{ fill: '#9CA3AF' }}
-              tickLine={{ stroke: '#4B5563' }}
+              stroke="#334155"
+              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
               tickFormatter={formatYAxisValue}
-              label={{ 
-                value: 'Portfolio Value ($)', 
-                angle: -90, 
-                position: 'insideLeft', 
-                fill: '#9CA3AF',
-                style: { textAnchor: 'middle', fontSize: '12px' }
-              }}
+              width={56}
             />
             <Tooltip 
               contentStyle={{ backgroundColor: '#1A1F2C', borderColor: '#4B5563' }}
@@ -354,8 +342,8 @@ export default function PortfolioVaRChart({
                   });
                   
                   return (
-                    <div className="bg-[#1A1F2C] border border-[#4B5563] rounded-lg p-3 shadow-lg min-w-[200px]">
-                      <p className="text-[#E5E7EB] font-medium mb-2">{label}</p>
+                    <div className="min-w-[200px] rounded-lg border border-slate-700 bg-slate-900/95 p-3 shadow-xl backdrop-blur">
+                      <p className="mb-2 text-xs font-medium text-slate-300">{String(label).slice(0, 10)}</p>
                       <div className="space-y-1.5">
                         {filteredPayload.map((entry: any, index: number) => {
                           return (
@@ -369,22 +357,6 @@ export default function PortfolioVaRChart({
                   );
                 }
                 return null;
-              }}
-            />
-            <Legend 
-              verticalAlign="top"
-              height={80}
-              wrapperStyle={{ paddingTop: '10px', paddingBottom: '10px' }}
-              formatter={(value) => {
-                if (value.includes('Parametric VaR 95%')) return 'Parametric 95%';
-                if (value.includes('Monte Carlo VaR 95%')) return 'Monte Carlo 95%';
-                if (value.includes('Deep VaR 95%')) return 'Deep VaR 95%';
-                if (value.includes('BLNNVaR 95%')) return 'BLNNVaR 95%';
-                if (value.includes('Parametric VaR 99%')) return 'Parametric 99%';
-                if (value.includes('Monte Carlo VaR 99%')) return 'Monte Carlo 99%';
-                if (value.includes('Deep VaR 99%')) return 'Deep VaR 99%';
-                if (value.includes('BLNNVaR 99%')) return 'BLNNVaR 99%';
-                return value;
               }}
             />
             <Line 
@@ -448,7 +420,7 @@ export default function PortfolioVaRChart({
                 yAxisId="left" 
                 type="natural" 
                 dataKey="blnnVaR95Line" 
-                name="BLNNVaR 95%" 
+                name="BCPNN VaR 95%" 
                 stroke="#10b981" 
                 dot={false}
                 strokeDasharray="3 3" 
@@ -496,7 +468,7 @@ export default function PortfolioVaRChart({
                 yAxisId="left" 
                 type="natural" 
                 dataKey="blnnVaR99Line" 
-                name="BLNNVaR 99%" 
+                name="BCPNN VaR 99%" 
                 stroke="#14b8a6" 
                 dot={false}
                 strokeDasharray="3 3" 

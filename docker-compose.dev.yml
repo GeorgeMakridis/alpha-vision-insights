@@ -31,7 +31,15 @@ services:
       - UC2_SENTIMENT_URL=${UC2_SENTIMENT_URL:-}
       - UC2_SENTIMENT_TIMEOUT=${UC2_SENTIMENT_TIMEOUT:-30}
       - UC2_SENTIMENT_ENABLED=${UC2_SENTIMENT_ENABLED:-true}
+      - BXAI_API_URL=${BXAI_API_URL:-}
+      - BXAI_API_KEY=${BXAI_API_KEY:-}
+      - BXAI_API_TIMEOUT=${BXAI_API_TIMEOUT:-90}
+      - BXAI_WAIT_S=${BXAI_WAIT_S:-55}
+      - BXAI_POLL_LIMIT_S=${BXAI_POLL_LIMIT_S:-180}
+      - BXAI_ENABLED=${BXAI_ENABLED:-true}
       - CORS_ORIGINS=${CORS_ORIGINS:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     command: ["uvicorn", "main:app", "--reload", "--host", "0.0.0.0", "--port", "8000"]
     networks:

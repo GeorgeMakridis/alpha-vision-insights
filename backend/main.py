@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from pydantic import BaseModel
 from typing import List, Dict, Optional, Any
 import pandas as pd
@@ -26,6 +27,14 @@ from uc2_sentiment_client import (
     is_uc2_sentiment_configured,
     mean_scores_for_article_groups,
     uc2_sentiment_available,
+)
+from bxai_client import (
+    WINDOW_LEN as BXAI_WINDOW_LEN,
+    BxaiClientError,
+    bxai_available,
+    explain_uc2_window,
+    fetch_figure_png,
+    is_bxai_configured,
 )
 
 # Configuration: Rolling window size for VaR backtesting (default: 252 trading days = 1 year)
@@ -155,6 +164,9 @@ market_caps_by_ticker: Dict[str, float] = {}
 var_timeseries_cache = {}
 # Pre-computed DeepVaR results from DeepAR model: {ticker: {date_str: {deepVaR95, deepVaR99, deepBreach95, deepBreach99}}}
 deepvar_results_cache = {}
+# Daily BCPNN VaR from compute_bcpnn_var.py: {ticker: {chart_date: {bcpnnVaR95, bcpnnVaR99, bcpnnBreach95, bcpnnBreach99}}}
+# chart_date is the forecast's next_date (the day the VaR applies to).
+bcpnn_var_results_cache: Dict[str, Dict[str, Dict[str, float]]] = {}
 
 # OpenAI configuration
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
@@ -170,6 +182,33 @@ FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "")
 
 # Internal admin: POST /api/admin/reload-data (used by post_start.sh after disk updates)
 INTERNAL_RELOAD_TOKEN = os.getenv("INTERNAL_RELOAD_TOKEN", "").strip()
+
+
+def load_bcpnn_var_results() -> bool:
+    """Load the daily BCPNN VaR line (compute_bcpnn_var.py) into memory."""
+    global bcpnn_var_results_cache
+    results_file = Path(__file__).parent / "data" / "bcpnn_var_results" / "bcpnn_var_dashboard.csv"
+    if not results_file.exists():
+        bcpnn_var_results_cache = {}
+        print("ℹ️  No BCPNN VaR results yet (computed by compute_bcpnn_var.py).")
+        return False
+    try:
+        df = pd.read_csv(results_file, dtype={"date": str, "next_date": str, "ticker": str})
+        df = df[df["next_date"].notna() & (df["next_date"] != "")]
+        cache: Dict[str, Dict[str, Dict[str, float]]] = {}
+        for row in df.itertuples(index=False):
+            cache.setdefault(row.ticker, {})[str(row.next_date)[:10]] = {
+                "bcpnnVaR95": float(row.bcpnnVaR95),
+                "bcpnnVaR99": float(row.bcpnnVaR99),
+                "bcpnnBreach95": int(row.bcpnnBreach95),
+                "bcpnnBreach99": int(row.bcpnnBreach99),
+            }
+        bcpnn_var_results_cache = cache
+        print(f"✅ Loaded BCPNN VaR results: {len(cache)} tickers, {len(df)} data points")
+        return True
+    except Exception as e:
+        print(f"⚠️  Error loading BCPNN VaR results: {e}")
+        return False
 
 
 def load_deepvar_results():
@@ -246,6 +285,7 @@ async def generate_xai_insights(
     content: str,
     sentiment: float,
     lime_words: List[Dict[str, Any]],
+    explained_class: Optional[str] = None,
 ) -> str:
     """
     Generate human-centric XAI insights using OpenAI, grounded in LIME word scores.
@@ -257,35 +297,41 @@ async def generate_xai_insights(
         return ""
 
     try:
-        top_words = sorted(
-            lime_words, key=lambda x: abs(float(x.get("limeValue", 0))), reverse=True
-        )[:10]
+        def _w(word: Dict[str, Any]) -> float:
+            return float(word.get("weight", word.get("limeValue", 0)) or 0)
+
+        top_words = sorted(lime_words, key=lambda x: abs(_w(x)), reverse=True)[:10]
         word_analysis = "\n".join(
             [
-                f"- '{word['word']}': {float(word['limeValue']):.3f} "
-                f"(importance: {float(word.get('importance', 0)):.2f})"
+                f"- '{word['word']}': {_w(word):+.3f} "
+                f"(relative importance: {float(word.get('importance', 0)):.2f})"
                 for word in top_words
             ]
         )
+        cls = (explained_class or "").lower()
+        class_note = (
+            f"FinBERT classified the text as '{cls}'. Each LIME weight is the word's push "
+            f"toward that class (positive = supports '{cls}', negative = pulls away from it)."
+            if cls else "LIME weights: positive = bullish, negative = bearish."
+        )
 
         excerpt = (content or title or "")[:800]
-        prompt = f"""As a financial analyst, provide human-centric insights about this news article's sentiment analysis:
+        prompt = f"""Explain this news article's model sentiment for a professional reader.
 
 Article Title: {title}
 Article excerpt: {excerpt}
-Overall Sentiment Score: {sentiment:.3f}
+Stored FinBERT sentiment score (-1 bearish .. +1 bullish): {sentiment:.3f}
+{class_note}
 
-Top 10 Most Influential Words and Their XAI (LIME) Values:
+Top words by LIME weight:
 {word_analysis}
 
-Please provide:
-1. A brief explanation of why this article has this sentiment score
-2. Key factors that contributed to the sentiment (positive/negative/neutral)
-3. Market implications based on the sentiment
-4. What investors should pay attention to
-5. Any potential risks or opportunities highlighted
-
-Keep the response concise, professional, and focused on actionable insights for financial decision-making."""
+Write four short sections with these exact headings:
+### Why the model scored it this way
+### Key words and phrases
+### What the news is about
+### Caveats
+Ground every claim in the words and text above. Describe; do not recommend trades or give investment advice. Under 220 words."""
 
         headers = {
             "Authorization": f"Bearer {OPENAI_API_KEY}",
@@ -445,6 +491,11 @@ async def fetch_blnn_var(ticker: str, returns: pd.Series, confidence_level: floa
     Returns:
         VaR as a percentage, or None if endpoint is unavailable
     """
+    # Single stocks: latest value of the nightly BCPNN VaR line (no live call).
+    cached = bcpnn_var_results_cache.get(ticker)
+    if cached:
+        latest = cached[max(cached)]
+        return latest["bcpnnVaR99" if confidence_level >= 0.99 else "bcpnnVaR95"]
     if not BLNN_VAR_API_URL:
         return None
     
@@ -1220,6 +1271,7 @@ def load_market_caps() -> None:
 async def startup_event():
     load_data()
     load_deepvar_results()
+    load_bcpnn_var_results()
     # Pre-calculate VaR time-series in background (loads from disk if available, otherwise calculates and saves)
     # Run in background task so health endpoint can respond immediately
     import asyncio
@@ -1272,7 +1324,16 @@ def _build_data_meta() -> Dict[str, Any]:
         "uc2_sentiment_configured": is_uc2_sentiment_configured(),
         # Live probe filled in GET /api/meta (async); sync callers leave False.
         "uc2_sentiment_available": False,
+        "bxai_configured": is_bxai_configured(),
+        "bxai_available": False,
+        "bcpnn_var_configured": bool(os.getenv("BCPNN_VAR_API_URL", "").strip()),
+        "bcpnn_var_available": bool(bcpnn_var_results_cache),
+        "bcpnn_var_as_of": None,
+        "bcpnn_var_tickers": len(bcpnn_var_results_cache),
     }
+    if bcpnn_var_results_cache:
+        meta["bcpnn_var_as_of"] = max(max(d) for d in bcpnn_var_results_cache.values() if d)
+        meta["engines"].append("uc2_bcpnn_var")
 
     if price_data is not None and len(price_data.index) > 0:
         meta["prices_as_of"] = price_data.index.max().strftime("%Y-%m-%d")
@@ -1335,6 +1396,10 @@ async def get_data_meta():
         meta["uc2_sentiment_available"] = True
         if "uc2_bcpnn_sentiment" not in meta["engines"]:
             meta["engines"].append("uc2_bcpnn_sentiment")
+    if is_bxai_configured() and await bxai_available():
+        meta["bxai_available"] = True
+        if "uc2_bcpnn_intrinsic_xai" not in meta["engines"]:
+            meta["engines"].append("uc2_bcpnn_intrinsic_xai")
     return meta
 
 
@@ -1689,18 +1754,136 @@ async def get_var_timeseries(
         prev_price = timeseries_data[i - 1]["price"] if i > 0 else price
         day_data["deepVaR95Price"] = prev_price * (1 + day_data["deepVaR95"] / 100) if day_data["deepVaR95"] else price
         day_data["deepVaR99Price"] = prev_price * (1 + day_data["deepVaR99"] / 100) if day_data["deepVaR99"] else price
-        # BLNNVaR: not implemented yet, stays 0
-        day_data["blnnVaR95"] = 0.0
-        day_data["blnnVaR99"] = 0.0
-        day_data["blnnVaR95Price"] = price
-        day_data["blnnVaR99Price"] = price
-        day_data["blnnBreach95"] = 0
-        day_data["blnnBreach99"] = 0
+        # BCPNN VaR (served under the existing blnn* keys for API compatibility)
+        bcpnn_row = bcpnn_var_results_cache.get(ticker, {}).get(date_str)
+        if bcpnn_row:
+            day_data["blnnVaR95"] = bcpnn_row["bcpnnVaR95"]
+            day_data["blnnVaR99"] = bcpnn_row["bcpnnVaR99"]
+            day_data["blnnVaR95Price"] = prev_price * (1 + bcpnn_row["bcpnnVaR95"] / 100)
+            day_data["blnnVaR99Price"] = prev_price * (1 + bcpnn_row["bcpnnVaR99"] / 100)
+            day_data["blnnBreach95"] = bcpnn_row["bcpnnBreach95"]
+            day_data["blnnBreach99"] = bcpnn_row["bcpnnBreach99"]
+        else:
+            day_data["blnnVaR95"] = 0.0
+            day_data["blnnVaR99"] = 0.0
+            day_data["blnnVaR95Price"] = price
+            day_data["blnnVaR99Price"] = price
+            day_data["blnnBreach95"] = 0
+            day_data["blnnBreach99"] = 0
     
     return {
         "timeseries": timeseries_data,
         "rolling_window": closest_window
     }
+
+
+def _bxai_log_returns_window(
+    ticker: str,
+    end: Optional[str],
+) -> tuple[Optional[List[float]], Optional[List[str]], Optional[str]]:
+    """
+    Build 252 daily log returns (oldest first) from AlphaVision prices.
+
+    Returns (log_returns, dates, resolved_end). If history is too short, returns
+    (None, None, end) so the caller can fall back to bxai's own ticker+end input.
+    """
+    if price_data is None or ticker not in price_data.columns:
+        return None, None, end
+
+    series = price_data[ticker].dropna()
+    if series.empty:
+        return None, None, end
+
+    if end:
+        end_ts = pd.Timestamp(end)
+        series = series.loc[:end_ts]
+    if series.empty:
+        return None, None, end
+
+    resolved_end = series.index[-1].strftime("%Y-%m-%d")
+    # Need 253 closes -> 252 log returns
+    if len(series) < BXAI_WINDOW_LEN + 1:
+        return None, None, resolved_end
+
+    window_prices = series.tail(BXAI_WINDOW_LEN + 1)
+    log_rets = np.log(window_prices / window_prices.shift(1)).dropna()
+    if len(log_rets) != BXAI_WINDOW_LEN:
+        return None, None, resolved_end
+
+    dates = [d.strftime("%Y-%m-%d") for d in log_rets.index]
+    return [float(x) for x in log_rets.tolist()], dates, resolved_end
+
+
+@app.post("/api/stocks/{ticker}/intrinsic-xai")
+async def post_intrinsic_xai(
+    ticker: str,
+    end: Optional[str] = Query(
+        None,
+        description="Last day of the 252-day window (YYYY-MM-DD); default: latest price day",
+    ),
+):
+    """
+    Intrinsic BCPNN explanation for a UC2 VaR window (optional sibling service).
+
+    Prefers 252 log returns from AlphaVision prices; falls back to bxai's
+    ticker+end catalogue when local history is too short.
+    """
+    if not is_bxai_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Intrinsic XAI is not configured (set BXAI_API_URL)",
+        )
+    if price_data is None:
+        raise HTTPException(status_code=503, detail="Data not loaded")
+    if ticker not in price_data.columns:
+        raise HTTPException(status_code=404, detail="Stock not found")
+
+    log_returns, dates, resolved_end = _bxai_log_returns_window(ticker, end)
+    try:
+        if log_returns is not None:
+            explanation = await explain_uc2_window(
+                ticker=ticker,
+                end=resolved_end,
+                log_returns=log_returns,
+                dates=dates,
+            )
+            input_mode = "log_returns"
+        else:
+            explanation = await explain_uc2_window(
+                ticker=ticker,
+                end=resolved_end or end,
+            )
+            input_mode = "ticker_end"
+    except BxaiClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    summary = explanation.get("summary") or {}
+    return {
+        "ticker": ticker,
+        "end": resolved_end or end,
+        "input_mode": input_mode,
+        "key": explanation.get("key"),
+        "source": explanation.get("source"),
+        "elapsed_s": explanation.get("elapsed_s"),
+        "summary": summary,
+        "figures": explanation.get("figures") or {},
+        "model": explanation.get("model"),
+        "method": explanation.get("method"),
+        "family": explanation.get("family"),
+    }
+
+
+@app.get("/api/intrinsic-xai/figures/{key}/{name}.png")
+async def get_intrinsic_xai_figure(key: str, name: str):
+    """Proxy a bxai explanation PNG so the browser never talks to BXAI directly."""
+    if not is_bxai_configured():
+        raise HTTPException(status_code=503, detail="Intrinsic XAI is not configured")
+    try:
+        png = await fetch_figure_png(key, name)
+    except BxaiClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return Response(content=png, media_type="image/png")
+
 
 @app.post("/api/portfolio/metrics")
 async def get_portfolio_metrics(request: PortfolioRequest):
@@ -2060,7 +2243,10 @@ async def get_lime_analysis(
         xai_insights = ""
 
     # Prefer OpenAI narrative grounded in LIME attributions; fall back to XAI text.
-    ai_insights = await generate_xai_insights(title, content, sentiment, lime_words)
+    explained_class = xai_result.get("explainedClass")
+    ai_insights = await generate_xai_insights(
+        title, content, sentiment, lime_words, explained_class=explained_class
+    )
     if not ai_insights:
         ai_insights = xai_insights
 
@@ -2070,6 +2256,8 @@ async def get_lime_analysis(
         "limeWords": lime_words,
         "overallSentiment": sentiment,
         "aiInsights": ai_insights,
+        # FinBERT class the word weights explain ("positive" | "negative" | "neutral")
+        "explainedClass": explained_class,
     }
 
 
@@ -2352,6 +2540,7 @@ async def admin_reload_data(
 
     load_data()
     load_deepvar_results()
+    load_bcpnn_var_results()
     global var_timeseries_cache
     var_timeseries_cache.clear()
     asyncio.create_task(precalculate_var_timeseries_async())
@@ -2555,6 +2744,18 @@ async def _daily_update_loop():
                 await loop.run_in_executor(
                     pool,
                     lambda: _run_update(FINNHUB_API_KEY, prices=True, news=True, days=10)
+                )
+
+            # BCPNN VaR for the new trading day(s); quick once the backfill exists.
+            if os.getenv("BCPNN_VAR_API_URL", "").strip():
+                import subprocess
+                import sys as _sys
+                await loop.run_in_executor(
+                    None,
+                    lambda: subprocess.run(
+                        [_sys.executable, str(Path(__file__).parent / "compute_bcpnn_var.py")],
+                        check=False,
+                    ),
                 )
 
             load_data()

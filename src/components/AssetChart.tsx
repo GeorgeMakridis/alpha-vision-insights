@@ -1,358 +1,238 @@
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Area, Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { apiService } from "@/services/api";
-import { useState, useEffect } from "react";
-import { 
-  Area, 
-  Bar, 
-  CartesianGrid, 
-  ComposedChart, 
-  Legend, 
-  Line, 
-  ResponsiveContainer, 
-  Tooltip, 
-  XAxis, 
-  YAxis 
-} from "recharts";
 import { CardGradient } from "./ui/card-gradient";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Label } from "./ui/label";
-import { 
-  Tooltip as UITooltip, 
-  TooltipProvider, 
-  TooltipTrigger, 
-  TooltipContent 
-} from "./ui/tooltip";
-import { Info } from "lucide-react";
+import { Tooltip as UITooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import ModelBadge from "@/components/legal/ModelBadge";
+import { CardSkeleton, EmptyState, SectionHeader } from "@/components/layout/Section";
+import { shortDate } from "./AssetVaRChart";
 
 interface AssetChartProps {
   ticker: string;
   days?: number;
 }
 
-export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChartProps) {
-  // Ensure ticker is always a string
-  const safeTicker = ticker || '';
-  const safeDays = initialDays || 30;
-  
-  const [chartData, setChartData] = useState<any[]>([]);
-  const [selectedDays, setSelectedDays] = useState<number>(safeDays);
+const COLORS = { price: "#a78bfa", finbert: "#22d3ee", fl: "#f59e0b", news: "#334155" };
 
-  // Fetch price history data - always call useQuery unconditionally
-  const { data: priceHistoryData, isLoading } = useQuery({
-    queryKey: ['stock-price-history', safeTicker, selectedDays],
-    queryFn: () => {
-      if (!safeTicker) {
-        throw new Error('Ticker is required');
-      }
-      return apiService.getStockPriceHistory(safeTicker, selectedDays);
-    },
+function tone(v: number) {
+  if (v >= 0.5) return "bullish";
+  if (v > 0.05) return "slightly bullish";
+  if (v >= -0.05) return "neutral";
+  if (v > -0.5) return "slightly bearish";
+  return "bearish";
+}
+
+export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChartProps) {
+  const safeTicker = ticker || "";
+  const [selectedDays, setSelectedDays] = useState<number>(initialDays || 30);
+  useEffect(() => setSelectedDays(initialDays || 30), [initialDays]);
+
+  const { data: priceHistoryData, isLoading, error } = useQuery({
+    queryKey: ["stock-price-history", safeTicker, selectedDays],
+    queryFn: () => apiService.getStockPriceHistory(safeTicker, selectedDays),
     enabled: !!safeTicker && !!selectedDays,
   });
+  const { data: meta } = useQuery({ queryKey: ["meta"], queryFn: () => apiService.getMeta(), staleTime: 60_000 });
 
-  const { data: meta } = useQuery({
-    queryKey: ["meta"],
-    queryFn: () => apiService.getMeta(),
-    staleTime: 60_000,
-  });
-
-  useEffect(() => {
-    if (priceHistoryData?.priceHistory) {
-      setChartData(priceHistoryData.priceHistory);
-    } else {
-      setChartData([]);
-    }
-  }, [priceHistoryData]);
-
-  const hasUc2Line = chartData.some(
-    (d) => d.sentimentFl !== undefined && d.sentimentFl !== null && !Number.isNaN(Number(d.sentimentFl))
+  // Days without headlines have no sentiment: show a gap, not a fake "0 = neutral".
+  const chartData = useMemo(
+    () =>
+      (priceHistoryData?.priceHistory ?? []).map((d) => {
+        const hasNews = Number(d.volume ?? 0) > 0;
+        return {
+          ...d,
+          sentiment: hasNews ? d.sentiment : null,
+          sentimentFl: hasNews ? d.sentimentFl ?? null : null,
+        };
+      }),
+    [priceHistoryData]
   );
 
-  if (isLoading) {
+  const flOnline = Boolean(meta?.uc2_sentiment_available);
+  const hasFlLine = chartData.some((d) => d.sentimentFl != null && !Number.isNaN(Number(d.sentimentFl)));
+  const newsDays = chartData.filter((d) => d.sentiment != null).length;
+
+  if (isLoading) return <CardSkeleton chart />;
+  if (error) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">Loading chart data...</p>
+      <CardGradient>
+        <EmptyState tone="error" title="Sentiment data could not be loaded" detail={(error as Error).message} />
       </CardGradient>
     );
   }
-
   if (chartData.length === 0) {
     return (
-      <CardGradient className="h-[400px] flex items-center justify-center">
-        <p className="text-muted-foreground">No data available</p>
+      <CardGradient>
+        <EmptyState title={`No price data for ${safeTicker}`} />
       </CardGradient>
     );
   }
 
-  const priceMin = Math.min(...chartData.map(d => d.price)) * 0.95;
-  const priceMax = Math.max(...chartData.map(d => d.price)) * 1.05;
-
-  // Format y-axis values for price
-  const formatPriceYAxis = (value: number) => {
-    if (value >= 1000) {
-      return `$${(value / 1000).toFixed(1)}k`;
-    }
-    return `$${value.toFixed(0)}`;
-  };
-
-  const tooltipFormatter = (value: any, name: string) => {
-    switch (name) {
-      case "Price":
-        return [`$${value.toFixed(2)}`, "Asset Price"];
-      case "Sentiment":
-      case "FinBERT sentiment": {
-        const sentiment = value >= 0.5 ? "Bullish" : value >= 0 ? "Slightly Bullish" : 
-                           value >= -0.5 ? "Slightly Bearish" : "Bearish";
-        return [`${value.toFixed(2)} (${sentiment})`, "FinBERT sentiment"];
-      }
-      case "FL BCPNN sentiment": {
-        if (value === null || value === undefined || Number.isNaN(Number(value))) {
-          return ["—", "FL BCPNN sentiment"];
-        }
-        const fl = Number(value);
-        const sentiment = fl >= 0.5 ? "Bullish" : fl >= 0 ? "Slightly Bullish" : 
-                           fl >= -0.5 ? "Slightly Bearish" : "Bearish";
-        return [`${fl.toFixed(2)} (${sentiment})`, "FL BCPNN sentiment"];
-      }
-      case "News Volume":
-        return [value.toFixed(2), "News Articles"];
-      default:
-        return [typeof value === 'number' ? value.toFixed(2) : value, name];
-    }
-  };
+  const prices = chartData.map((d) => d.price);
+  const priceMin = Math.min(...prices) * 0.97;
+  const priceMax = Math.max(...prices) * 1.03;
+  const formatPrice = (v: number) => (v >= 1000 ? `$${(v / 1000).toFixed(1)}k` : `$${v.toFixed(0)}`);
 
   return (
-    <CardGradient className="h-[400px]">
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-lg font-medium">Price & Market Sentiment</h3>
-            <ModelBadge kind="marketData" />
+    <CardGradient>
+      <SectionHeader
+        title="Price & news sentiment"
+        badges={
+          <>
             <ModelBadge kind="newsSentiment" />
-            {(hasUc2Line || meta?.uc2_sentiment_available) && (
-              <ModelBadge kind="uc2Sentiment" />
-            )}
-            <TooltipProvider>
-            <UITooltip>
-              <TooltipTrigger asChild>
-                <Info className="h-4 w-4 text-muted-foreground cursor-help" />
-              </TooltipTrigger>
-              <TooltipContent className="max-w-xs">
-                <p className="font-medium mb-1">Chart Guide</p>
-                <ul className="list-disc list-inside space-y-1 text-xs">
-                  <li><span className="text-[#8B5CF6] font-medium">Price</span>: Asset price trajectory</li>
-                  <li><span className="text-[#22D3EE] font-medium">FinBERT</span>: Primary sentiment (−1 to 1)</li>
-                  {hasUc2Line && (
-                    <li><span className="text-[#F59E0B] font-medium">FL BCPNN</span>: Federated UC2 sentiment (−1 to 1)</li>
-                  )}
-                  <li><span className="text-[#10B981] font-medium">Volume</span>: News activity level</li>
-                </ul>
-              </TooltipContent>
-            </UITooltip>
-          </TooltipProvider>
+            <ModelBadge kind="uc2Sentiment" />
+          </>
+        }
+        description={`Daily average sentiment of ${safeTicker} headlines (−1 bearish … +1 bullish) against the closing price. ${newsDays} of ${chartData.length} trading days have headlines; days without news are left blank.`}
+        aside={
+          <div className="flex items-center gap-2">
+            <Label htmlFor="period-select-sentiment" className="text-xs text-slate-400">
+              Period
+            </Label>
+            <Select value={selectedDays.toString()} onValueChange={(v) => setSelectedDays(parseInt(v))}>
+              <SelectTrigger id="period-select-sentiment" className="h-9 w-[110px] border-slate-700 bg-slate-900/80">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[7, 14, 30, 60, 90, 180, 365].map((d) => (
+                  <SelectItem key={d} value={String(d)}>
+                    {d === 365 ? "1 year" : `${d} days`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
-          <p className="text-xs text-slate-500">
-            Primary sentiment from FinBERT
-            {hasUc2Line
-              ? "; amber line is UC2 federated BCPNN sentiment (optional)."
-              : "."}
-            {chartData.length > 0 && (
-              <> · {chartData.length} daily price observations in period</>
-            )}
-          </p>
+        }
+      />
+
+      <TooltipProvider delayDuration={150}>
+        <div className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-300">
+          <span className="flex items-center gap-1.5">
+            <span className="h-0.5 w-4 rounded" style={{ backgroundColor: COLORS.price }} /> Price
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-0.5 w-4 rounded" style={{ backgroundColor: COLORS.finbert }} /> FinBERT sentiment
+          </span>
+          <UITooltip>
+            <TooltipTrigger asChild>
+              <span className={`flex cursor-help items-center gap-1.5 ${hasFlLine ? "" : "text-slate-500"}`}>
+                <span
+                  className="h-0 w-4 border-t-2 border-dashed"
+                  style={{ borderColor: hasFlLine ? COLORS.fl : "#475569" }}
+                />
+                FL-BCPNN sentiment
+                {!hasFlLine && (
+                  <span className="rounded-full border border-slate-700 px-1.5 py-px text-[10px] text-slate-500">
+                    {flOnline ? "no data in period" : "offline"}
+                  </span>
+                )}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-xs text-xs">
+              {flOnline
+                ? "Federated BCPNN sentiment (EXTRA-BRAIN UC2), scored on the same headlines."
+                : "The federated BCPNN sentiment model is not connected. It runs on an NVIDIA GPU service; once UC2_SENTIMENT_URL is set, its line appears here next to FinBERT."}
+            </TooltipContent>
+          </UITooltip>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: COLORS.news }} /> Headlines per day
+          </span>
         </div>
-        <div className="flex items-center gap-2">
-          <Label htmlFor="period-select-sentiment" className="text-sm text-muted-foreground">
-            Period:
-          </Label>
-          <Select 
-            value={selectedDays.toString()} 
-            onValueChange={(value) => setSelectedDays(parseInt(value))}
-          >
-            <SelectTrigger id="period-select-sentiment" className="w-[120px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="7">7 days</SelectItem>
-              <SelectItem value="14">14 days</SelectItem>
-              <SelectItem value="30">30 days</SelectItem>
-              <SelectItem value="60">60 days</SelectItem>
-              <SelectItem value="90">90 days</SelectItem>
-              <SelectItem value="180">180 days</SelectItem>
-              <SelectItem value="365">1 year</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
+      </TooltipProvider>
+
       <div className="h-[320px]">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart 
-            data={chartData} 
-            margin={{ top: 5, right: 30, left: 20, bottom: 5 }}
-            barGap={0}
-            stackOffset="sign"
-          >
-            <CartesianGrid strokeDasharray="3 3" stroke="#374151" opacity={0.5} />
-            <XAxis 
-              dataKey="date" 
-              stroke="#9CA3AF"
-              tick={{ fill: '#9CA3AF' }} 
-              tickLine={{ stroke: '#4B5563' }}
+          <ComposedChart data={chartData} margin={{ top: 8, right: 4, left: 4, bottom: 4 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" vertical={false} />
+            <XAxis
+              dataKey="date"
+              stroke="#334155"
+              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              tickLine={false}
+              tickFormatter={shortDate}
+              minTickGap={36}
+              tickMargin={8}
             />
-            <YAxis 
+            <YAxis
               yAxisId="price"
               orientation="right"
               domain={[priceMin, priceMax]}
-              stroke="#9CA3AF"
-              tick={{ fill: '#9CA3AF' }}
-              tickLine={{ stroke: '#4B5563' }}
-              tickFormatter={formatPriceYAxis}
-              label={{ 
-                value: 'Price ($)', 
-                angle: 90, 
-                position: 'insideRight', 
-                fill: '#8B5CF6',
-                style: { textAnchor: 'middle', fontSize: '12px' }
-              }}
+              stroke="#334155"
+              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
+              tickFormatter={formatPrice}
+              width={52}
             />
-            <YAxis 
+            <YAxis
               yAxisId="sentiment"
               orientation="left"
               domain={[-1, 1]}
-              stroke="#9CA3AF"
-              tick={{ fill: '#9CA3AF' }}
-              tickLine={{ stroke: '#4B5563' }}
-              tickFormatter={(value) => value.toFixed(2)}
-              label={{ 
-                value: 'Sentiment', 
-                angle: -90, 
-                position: 'insideLeft', 
-                fill: '#22D3EE',
-                style: { textAnchor: 'middle', fontSize: '12px' }
-              }}
+              ticks={[-1, -0.5, 0, 0.5, 1]}
+              stroke="#334155"
+              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
+              tickFormatter={(v) => (v > 0 ? `+${v}` : String(v))}
+              width={36}
             />
-            <YAxis 
-              yAxisId="volume"
-              orientation="left"
-              domain={[0, 'auto']}
-              hide={true}
-            />
-            <Tooltip 
-              contentStyle={{ 
-                backgroundColor: '#1F2937', 
-                borderColor: '#4B5563',
-                borderRadius: '0.375rem',
-                boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)'
-              }}
-              labelStyle={{ color: '#E5E7EB', fontWeight: 'bold', borderBottom: '1px solid #4B5563', marginBottom: '0.5rem', paddingBottom: '0.5rem' }}
+            <YAxis yAxisId="volume" orientation="left" domain={[0, (max: number) => Math.max(4, max * 3)]} hide />
+            <Tooltip
+              cursor={{ stroke: "#475569", strokeDasharray: "3 3" }}
               content={({ active, payload, label }) => {
-                if (active && payload && payload.length) {
-                  // Filter out duplicate entries - only show unique dataKeys
-                  const seen = new Set<string>();
-                  const filteredPayload = payload.filter((entry: any) => {
-                    // Skip the Area component (it has no dataKey or same as Line)
-                    if (!entry.dataKey || entry.dataKey === 'price') {
-                      if (seen.has('price')) {
-                        return false; // Skip duplicate price entries
-                      }
-                      seen.add('price');
-                    } else {
-                      const key = entry.dataKey as string;
-                      if (seen.has(key)) {
-                        return false;
-                      }
-                      seen.add(key);
-                    }
-                    return true;
-                  });
-
-                  return (
-                    <div className="bg-[#1F2937] border border-[#4B5563] rounded-lg p-3 shadow-lg">
-                      <p className="text-[#E5E7EB] font-bold mb-2 border-b border-[#4B5563] pb-2">Date: {label}</p>
-                      <div className="space-y-1">
-                        {filteredPayload.map((entry: any, index: number) => {
-                          const formatted = tooltipFormatter(entry.value, entry.name || entry.dataKey);
-                          return (
-                            <p key={index} style={{ color: entry.color }} className="text-sm">
-                              {formatted[1]}: {formatted[0]}
-                            </p>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                }
-                return null;
+                if (!active || !payload?.length) return null;
+                const d = payload[0].payload;
+                return (
+                  <div className="min-w-[190px] rounded-lg border border-slate-700 bg-slate-900/95 p-3 text-xs shadow-xl backdrop-blur">
+                    <p className="mb-2 font-medium text-slate-300">{String(label).slice(0, 10)}</p>
+                    <p style={{ color: COLORS.price }}>Close: ${Number(d.price).toFixed(2)}</p>
+                    {d.sentiment != null ? (
+                      <p style={{ color: COLORS.finbert }}>
+                        FinBERT: {Number(d.sentiment) >= 0 ? "+" : ""}
+                        {Number(d.sentiment).toFixed(2)} ({tone(Number(d.sentiment))})
+                      </p>
+                    ) : (
+                      <p className="text-slate-500">No headlines</p>
+                    )}
+                    {d.sentimentFl != null && (
+                      <p style={{ color: COLORS.fl }}>
+                        FL-BCPNN: {Number(d.sentimentFl) >= 0 ? "+" : ""}
+                        {Number(d.sentimentFl).toFixed(2)} ({tone(Number(d.sentimentFl))})
+                      </p>
+                    )}
+                    {Number(d.volume) > 0 && <p className="mt-1 text-slate-400">{d.volume} headlines</p>}
+                  </div>
+                );
               }}
             />
-            <Legend 
-              verticalAlign="top" 
-              height={50}
-              wrapperStyle={{ paddingTop: '10px', paddingBottom: '10px' }}
-              formatter={(value) => {
-                if (value === "Price") return "Price";
-                if (value === "News Volume") return "News Articles";
-                if (value === "FinBERT sentiment" || value === "Sentiment") {
-                  return "FinBERT sentiment";
-                }
-                if (value === "FL BCPNN sentiment") return "FL BCPNN sentiment";
-                return value;
-              }}
+            <Bar yAxisId="volume" dataKey="volume" fill={COLORS.news} radius={[2, 2, 0, 0]} maxBarSize={10} isAnimationActive={false} />
+            <Area yAxisId="price" type="monotone" dataKey="price" fill={COLORS.price} stroke="none" fillOpacity={0.08} />
+            <Line yAxisId="price" type="monotone" dataKey="price" stroke={COLORS.price} strokeWidth={2} dot={false} />
+            <Line
+              yAxisId="sentiment"
+              type="monotone"
+              dataKey="sentiment"
+              stroke={COLORS.finbert}
+              strokeWidth={2}
+              connectNulls
+              dot={{ r: 2, fill: COLORS.finbert, strokeWidth: 0 }}
+              activeDot={{ r: 4 }}
             />
-            
-            <Bar 
-              yAxisId="volume" 
-              dataKey="volume" 
-              name="News Volume" 
-              fill="#10B981"
-              opacity={0.7} 
-              barSize={20}
-              isAnimationActive={false}
-            />
-            
-            <Line 
-              yAxisId="price" 
-              type="monotone" 
-              dataKey="price" 
-              name="Price" 
-              stroke="#8B5CF6" 
-              strokeWidth={2.5}
-              dot={false}
-              activeDot={{ r: 6, stroke: '#8B5CF6', strokeWidth: 1, fill: '#8B5CF6' }}
-            />
-            <Line 
-              yAxisId="sentiment" 
-              type="monotone" 
-              dataKey="sentiment" 
-              name="FinBERT sentiment" 
-              stroke="#22D3EE" 
-              strokeWidth={2.5}
-              dot={false}
-              activeDot={{ r: 6, stroke: '#22D3EE', strokeWidth: 1, fill: '#22D3EE' }}
-            />
-            {hasUc2Line && (
+            {hasFlLine && (
               <Line
                 yAxisId="sentiment"
                 type="monotone"
                 dataKey="sentimentFl"
-                name="FL BCPNN sentiment"
-                stroke="#F59E0B"
+                stroke={COLORS.fl}
                 strokeWidth={2}
                 strokeDasharray="4 3"
-                connectNulls={false}
+                connectNulls
                 dot={false}
-                activeDot={{ r: 5, stroke: "#F59E0B", strokeWidth: 1, fill: "#F59E0B" }}
               />
             )}
-            <Area
-              yAxisId="price"
-              type="monotone"
-              dataKey="price"
-              fill="#8B5CF6"
-              stroke="none"
-              opacity={0.1}
-              legendType="none"
-            />
           </ComposedChart>
         </ResponsiveContainer>
       </div>

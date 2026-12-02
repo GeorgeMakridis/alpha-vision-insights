@@ -17,7 +17,7 @@ export interface ModelLabelConfig {
 
 export const MODEL_LABELS: Record<ModelLabelKey, ModelLabelConfig> = {
   deepVaR: {
-    badge: "ML estimate",
+    badge: "Deep learning",
     tooltip:
       "Deep VaR from a DeepAR machine-learning model. Historical fit only; not a guarantee of future risk.",
     variant: "outline",
@@ -35,8 +35,9 @@ export const MODEL_LABELS: Record<ModelLabelKey, ModelLabelConfig> = {
     variant: "outline",
   },
   blnnVaR: {
-    badge: "Model estimate",
-    tooltip: "BLNN VaR is a model-based estimate when available.",
+    badge: "Neuromorphic",
+    tooltip:
+      "BCPNN VaR from the EXTRA-BRAIN UC2 brain-like (BCPNN) model, trained by KTH on S&P 100 returns. Reads the last 252 daily returns; updated nightly. Single stocks only.",
     variant: "outline",
   },
   newsSentiment: {
@@ -46,15 +47,15 @@ export const MODEL_LABELS: Record<ModelLabelKey, ModelLabelConfig> = {
     variant: "outline",
   },
   uc2Sentiment: {
-    badge: "FL BCPNN sentiment",
+    badge: "Federated",
     tooltip:
-      "Optional second line from the Extra Brain UC2 federated BCPNN sentiment model. Shown only when the UC2 service is available; FinBERT remains the primary series.",
+      "FL-BCPNN sentiment: a BCPNN model trained across partners with federated learning (EXTRA-BRAIN UC2). Shown as a second line when its GPU service is connected; FinBERT stays the primary series.",
     variant: "outline",
   },
   lime: {
-    badge: "XAI explanation",
+    badge: "Explainable",
     tooltip:
-      "Word-level explanation from an external XAI service when configured; otherwise unavailable or dev mock.",
+      "Word-level LIME explanations of FinBERT, computed on demand by the EXTRA-BRAIN XAI service.",
     variant: "outline",
   },
   chat: {

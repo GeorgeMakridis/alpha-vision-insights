@@ -18,6 +18,20 @@ XAI_API_PATH = os.getenv("XAI_API_PATH", "/analyze").strip()
 XAI_API_TIMEOUT = float(os.getenv("XAI_API_TIMEOUT", "30"))
 XAI_USE_MOCK = os.getenv("XAI_USE_MOCK", "").lower() in ("true", "1", "yes")
 
+# Wire format of the external service:
+#   "alphavision" — POST {title, content, sentiment} -> {limeWords, aiInsights}
+#   "uc2_lime"    — EXTRA-BRAIN xai-api POST /uc2/lime
+#                   {text, num_features, num_samples} -> {result: {target_class, word_scores}}
+# Defaults to uc2_lime when the path ends in /uc2/lime, otherwise alphavision.
+_XAI_API_FORMAT_RAW = os.getenv("XAI_API_FORMAT", "").strip().lower()
+XAI_API_FORMAT = _XAI_API_FORMAT_RAW or (
+    "uc2_lime" if XAI_API_PATH.rstrip("/").endswith("/uc2/lime") else "alphavision"
+)
+XAI_LIME_NUM_FEATURES = int(os.getenv("XAI_LIME_NUM_FEATURES", "15"))
+XAI_LIME_NUM_SAMPLES = int(os.getenv("XAI_LIME_NUM_SAMPLES", "120"))
+# LIME perturbs every word; cap input length so CPU FinBERT stays within the timeout.
+XAI_LIME_MAX_CHARS = int(os.getenv("XAI_LIME_MAX_CHARS", "600"))
+
 
 class XAIClientError(Exception):
     """Raised when the external XAI service fails or returns invalid data."""
@@ -57,6 +71,7 @@ def _normalize_lime_words(raw: Any) -> List[Dict[str, Any]]:
                     "word": str(word),
                     "limeValue": round(float(lime_val), 4),
                     "importance": round(float(importance), 2),
+                    "weight": round(float(lime_val), 4),
                 }
             )
         except (TypeError, ValueError):
@@ -79,6 +94,80 @@ def _parse_response(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _uc2_lime_text(title: str, content: str) -> str:
+    title = (title or "").strip()
+    content = (content or "").strip()
+    if content and content != title:
+        text = f"{title}. {content}" if title else content
+    else:
+        text = title or content
+    return text[:XAI_LIME_MAX_CHARS]
+
+
+def _uc2_lime_body(title: str, content: str) -> Dict[str, Any]:
+    return {
+        "text": _uc2_lime_text(title, content),
+        "num_features": XAI_LIME_NUM_FEATURES,
+        "num_samples": XAI_LIME_NUM_SAMPLES,
+        "user_id": "alphavision",
+    }
+
+
+def _parse_uc2_lime_response(payload: Dict[str, Any], sentiment: float) -> Dict[str, Any]:
+    """
+    Convert xai-api /uc2/lime output to AlphaVision limeWords.
+
+    LIME weights explain the *predicted* FinBERT class, so they are mapped onto
+    AlphaVision's sentiment axis (positive = bullish, negative = bearish):
+      positive class -> weight as is
+      negative class -> weight negated
+      neutral class  -> a word pushing toward neutral works against the
+                        article's polarity, so weight * -sign(sentiment)
+                        (0 when the stored sentiment is exactly 0)
+    importance is |weight| normalised to 0-1 within the article.
+    """
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        raise XAIClientError("XAI service response has no 'result' object")
+
+    target_class = str(result.get("target_class") or "").lower()
+    if target_class == "positive":
+        direction = 1.0
+    elif target_class == "negative":
+        direction = -1.0
+    elif target_class == "neutral":
+        direction = -1.0 if sentiment > 0 else (1.0 if sentiment < 0 else 0.0)
+    else:
+        raise XAIClientError(f"XAI service returned unknown target_class {target_class!r}")
+
+    scores = result.get("word_scores")
+    if not isinstance(scores, list):
+        raise XAIClientError("XAI service response has no 'word_scores' list")
+
+    parsed: List[tuple] = []
+    for item in scores:
+        if not isinstance(item, dict) or not item.get("word"):
+            continue
+        try:
+            weight = float(item.get("importance", 0))
+        except (TypeError, ValueError):
+            continue
+        parsed.append((str(item["word"]), weight))
+
+    max_abs = max((abs(w) for _, w in parsed), default=0.0) or 1.0
+    lime_words = [
+        {
+            "word": word,
+            "limeValue": round(weight * direction, 4),
+            "importance": round(abs(weight) / max_abs, 2),
+            # Raw LIME weight toward the explained class (positive = supports it)
+            "weight": round(weight, 4),
+        }
+        for word, weight in parsed
+    ]
+    return {"limeWords": lime_words, "aiInsights": "", "explainedClass": target_class}
+
+
 async def fetch_xai_explanation(
     title: str,
     content: str,
@@ -99,7 +188,10 @@ async def fetch_xai_explanation(
 
     path = XAI_API_PATH if XAI_API_PATH.startswith("/") else f"/{XAI_API_PATH}"
     url = f"{XAI_API_URL}{path}"
-    body = {"title": title, "content": content, "sentiment": sentiment}
+    if XAI_API_FORMAT == "uc2_lime":
+        body = _uc2_lime_body(title, content)
+    else:
+        body = {"title": title, "content": content, "sentiment": sentiment}
 
     try:
         async with httpx.AsyncClient(timeout=XAI_API_TIMEOUT) as client:
@@ -118,7 +210,10 @@ async def fetch_xai_explanation(
     if not isinstance(data, dict):
         raise XAIClientError("XAI service response must be a JSON object")
 
-    parsed = _parse_response(data)
+    if XAI_API_FORMAT == "uc2_lime":
+        parsed = _parse_uc2_lime_response(data, sentiment)
+    else:
+        parsed = _parse_response(data)
     if not parsed["limeWords"] and not parsed["aiInsights"]:
         raise XAIClientError("XAI service returned empty explanation")
     return parsed

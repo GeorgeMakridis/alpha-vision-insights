@@ -14,6 +14,7 @@ import PortfolioVaRChart from "@/components/PortfolioVaRChart";
 import AssetNewsHeadlines from "@/components/AssetNewsHeadlines";
 import RiskChatbot from "@/components/RiskChatbot";
 import ComplianceStrip from "@/components/legal/ComplianceStrip";
+import ModelStatusBar from "@/components/layout/ModelStatusBar";
 import SiteFooter from "@/components/layout/SiteFooter";
 import { apiService } from "@/services/api";
 import { TAGLINE } from "@/constants/legal";
@@ -196,56 +197,59 @@ const Index = () => {
   const pieIncludeCash = hasPendingChanges ? includeCash : appliedIncludeCash;
 
   return (
-    <div className="min-h-screen text-white" style={{ backgroundColor: '#0a0e1a', minHeight: '100vh' }}>
-      <header className="border-b border-slate-800 py-4" style={{ borderColor: '#1e293b' }}>
-        <div className="container max-w-7xl mx-auto px-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <TrendingUp className="h-8 w-8 text-dashboard-accent" />
-              <h1 className="text-2xl font-bold bg-gradient-to-r from-dashboard-accent to-dashboard-highlight bg-clip-text text-transparent">
-                AlphaVision
-              </h1>
+    <div className="min-h-screen bg-[#0a0e1a] text-slate-100 antialiased">
+      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#0a0e1a]/90 backdrop-blur supports-[backdrop-filter]:bg-[#0a0e1a]/75">
+        <div className="container mx-auto flex max-w-7xl items-center justify-between gap-6 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-violet-500 to-sky-500">
+              <TrendingUp className="h-4 w-4 text-white" strokeWidth={2.5} />
             </div>
-            <p className="text-sm text-slate-400 max-w-md text-right hidden sm:block">
-              {TAGLINE}
-            </p>
+            <div className="leading-tight">
+              <h1 className="text-base font-semibold tracking-tight text-slate-50">AlphaVision</h1>
+              <p className="text-[11px] text-slate-500">S&amp;P 100 risk analytics · EXTRA-BRAIN</p>
+            </div>
           </div>
+          <p className="hidden max-w-md text-right text-xs text-slate-500 lg:block">{TAGLINE}</p>
         </div>
+        <ModelStatusBar />
       </header>
 
       <ComplianceStrip />
 
-      <main className="container max-w-7xl mx-auto px-4 py-8">
-        <Tabs defaultValue="asset-analysis" className="space-y-8">
-          <div className="flex justify-between items-center mb-6">
+      <main className="container mx-auto max-w-7xl px-4 py-8">
+        <Tabs defaultValue="asset-analysis" className="space-y-6">
+          <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
             <div>
-              <h2 className="text-xl font-semibold mb-2">Financial Risk Analytics</h2>
-              <p className="text-slate-400">
-                Analyze individual assets or create portfolio simulations with advanced risk metrics
+              <h2 className="text-2xl font-semibold tracking-tight text-slate-50">Risk analytics</h2>
+              <p className="mt-1 text-sm text-slate-400">
+                Value-at-Risk from statistical, deep-learning and neuromorphic (BCPNN) models, with explainable
+                news sentiment.
               </p>
             </div>
-            <TabsList className="bg-slate-800">
-              <TabsTrigger value="asset-analysis" className="data-[state=active]:bg-dashboard-accent">
-                <BarChart className="h-4 w-4 mr-2" />
-                Asset Analysis
+            <TabsList className="h-10 border border-slate-800 bg-slate-900/80 p-1">
+              <TabsTrigger
+                value="asset-analysis"
+                className="gap-2 px-4 data-[state=active]:bg-violet-600 data-[state=active]:text-white"
+              >
+                <BarChart className="h-4 w-4" />
+                Single asset
               </TabsTrigger>
-              <TabsTrigger value="portfolio-analysis" className="data-[state=active]:bg-dashboard-accent">
-                <TrendingUp className="h-4 w-4 mr-2" />
-                Portfolio Analysis
+              <TabsTrigger
+                value="portfolio-analysis"
+                className="gap-2 px-4 data-[state=active]:bg-violet-600 data-[state=active]:text-white"
+              >
+                <TrendingUp className="h-4 w-4" />
+                Portfolio
               </TabsTrigger>
             </TabsList>
           </div>
-          
+
           {/* Asset Analysis Tab */}
-          <TabsContent value="asset-analysis" className="space-y-6">
-            <div className="flex justify-end">
-              <AssetSelector 
-                value={selectedAsset} 
-                onChange={handleAssetSelect}
-              />
-            </div>
-            
-            <AssetInfoCard ticker={selectedAsset} />
+          <TabsContent value="asset-analysis" className="mt-0 space-y-6">
+            <AssetInfoCard
+              ticker={selectedAsset}
+              selector={<AssetSelector value={selectedAsset} onChange={handleAssetSelect} />}
+            />
             
             <AssetVaRChart 
               ticker={selectedAsset} 
@@ -264,7 +268,7 @@ const Index = () => {
           </TabsContent>
           
           {/* Portfolio Analysis Tab */}
-          <TabsContent value="portfolio-analysis" className="space-y-6">
+          <TabsContent value="portfolio-analysis" className="mt-0 space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <div className="lg:col-span-1">
                 <PortfolioAssetSelector

@@ -27,4 +27,17 @@ env.bak/
 venv.bak/
 *.swp
 *.swo
-*~ 
+*~
+# Runtime data is bind-mounted; keep image builds small
+data/
+data_backup_*/
+*.csv
+*.parquet
+*.h5
+*.pkl
+*.joblib
+*.pt
+*.pth
+*.bin
+*.onnx
+hf_home/ 
