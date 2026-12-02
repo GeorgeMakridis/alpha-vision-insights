@@ -138,7 +138,7 @@ docker compose exec alphavision-backend sh -c \
 
 - **Sentiment scores** — FinBERT in the data updater when Finnhub news is fetched (startup + daily scheduler).
 - **XAI explanations** — on demand when a user opens XAI on a headline; calls `XAI_API_URL` if set, otherwise `XAI_USE_MOCK=true` for local dev.
-- **Intrinsic VaR XAI (optional)** — BCPNN-intrinsic explanation of a 252-day UC2 VaR window via a sibling `bxai-backend` (`extra-brain-intrinsic`). Set `BXAI_API_URL` (from Docker: `http://host.docker.internal:8000`). The VaR chart shows an **Intrinsic XAI** button when the service is healthy; FinBERT LIME is unchanged.
+- **Intrinsic VaR XAI (optional)** — BCPNN-intrinsic explanation of a 252-day UC2 VaR window via a sibling `bxai-backend` (`extra-brain-intrinsic`). Set `BXAI_API_URL` (from Docker: `http://host.docker.internal:8010` when the XAI platform's `bxai` service runs with its `intrinsic` profile; `:8000` for a standalone extra-brain-intrinsic stack). The VaR chart shows an **Intrinsic XAI** button when the service is healthy; FinBERT LIME is unchanged.
 
 Replace mock XAI for production:
 
