@@ -14,6 +14,7 @@ import warnings
 warnings.filterwarnings('ignore')
 import requests
 import asyncio
+import threading
 import httpx
 
 from article_ids import article_storage_id, find_article_in_news_data
@@ -943,9 +944,30 @@ def load_var_timeseries_from_disk():
     
     return False
 
+_precalc_lock = threading.Lock()
+
+
 async def precalculate_var_timeseries_async():
+    """Run the VaR precalculation in a worker thread.
+
+    The work is CPU-bound pandas/numpy with no awaits; run directly in a task it held the
+    event loop for minutes, so /health and every API call hung until it finished.
     """
-    Pre-calculate VaR time-series for all assets with common rolling windows (async)
+    await asyncio.to_thread(_precalculate_var_timeseries_locked)
+
+
+def _precalculate_var_timeseries_locked():
+    # Reloads and the scheduler can ask again while a run is going: run them one after another.
+    with _precalc_lock:
+        try:
+            _precalculate_var_timeseries()
+        except Exception as e:
+            print(f"❌ VaR precalculation failed: {e}")
+
+
+def _precalculate_var_timeseries():
+    """
+    Pre-calculate VaR time-series for all assets with common rolling windows.
     Loads from disk if available. If cache exists and price_data has newer dates, appends incrementally.
     """
     global var_timeseries_cache, price_data
@@ -1267,17 +1289,36 @@ def load_market_caps() -> None:
 
 
 # Load data on startup
-@app.on_event("startup")
-async def startup_event():
+# Set once prices, news and model results are in memory (the VaR cache may still be filling).
+_data_ready = False
+_warmup_task = None
+DATA_LOADING_DETAIL = "Data is still loading after a restart. Please try again in a minute."
+
+
+def _load_all_data():
     load_data()
     load_deepvar_results()
     load_bcpnn_var_results()
-    # Pre-calculate VaR time-series in background (loads from disk if available, otherwise calculates and saves)
-    # Run in background task so health endpoint can respond immediately
-    import asyncio
-    asyncio.create_task(precalculate_var_timeseries_async())
-    # Note: Pre-calculation happens on-demand or can be triggered manually
-    # For now, we calculate on-demand which is fast enough for individual requests
+
+
+async def _warm_up():
+    """Load data, then precalculate VaR, both off the event loop."""
+    global _data_ready
+    t0 = datetime.now()
+    try:
+        await asyncio.to_thread(_load_all_data)
+    except Exception as e:
+        print(f"❌ Startup data load failed: {e}")
+    _data_ready = price_data is not None
+    print(f"✅ Startup data load finished in {(datetime.now() - t0).total_seconds():.1f}s (ready={_data_ready})")
+    await precalculate_var_timeseries_async()
+
+
+@app.on_event("startup")
+async def startup_event():
+    # Return straight away so uvicorn opens the port; the heavy work runs in the background.
+    global _warmup_task
+    _warmup_task = asyncio.create_task(_warm_up())
 
 @app.get("/")
 async def root():
@@ -1390,7 +1431,7 @@ async def get_data_meta():
     Returns 503 if core price data has not been loaded yet.
     """
     if price_data is None:
-        raise HTTPException(status_code=503, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     meta = _build_data_meta()
     if is_uc2_sentiment_configured() and await uc2_sentiment_available():
         meta["uc2_sentiment_available"] = True
@@ -1406,13 +1447,18 @@ async def get_data_meta():
 @app.get("/health")
 async def health_check():
     """Health check endpoint"""
-    return {"status": "healthy", "timestamp": datetime.now().isoformat()}
+    return {
+        "status": "healthy",
+        "data_ready": _data_ready,
+        "var_cache_ready": bool(var_timeseries_cache) and not _precalc_lock.locked(),
+        "timestamp": datetime.now().isoformat(),
+    }
 
 @app.get("/api/stocks")
 async def get_stocks():
     """Get list of available stocks"""
     if price_data is None:
-        raise HTTPException(status_code=500, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     stocks = []
     for ticker in price_data.columns:
@@ -1443,7 +1489,7 @@ async def get_stock_price_history(
     federated BCPNN score when UC2_SENTIMENT_URL is available.
     """
     if price_data is None:
-        raise HTTPException(status_code=500, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     if ticker not in price_data.columns:
         raise HTTPException(status_code=404, detail="Stock not found")
@@ -1545,7 +1591,7 @@ async def get_stock_news(
 ):
     """Get news headlines for a specific stock (newest first, within the last ``days``)."""
     if news_data is None:
-        raise HTTPException(status_code=500, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     news_items = []
@@ -1591,7 +1637,7 @@ async def get_stock_metrics(
 ):
     """Get risk metrics for a specific stock - uses pre-calculated breach data from cache"""
     if price_data is None:
-        raise HTTPException(status_code=500, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     if ticker not in price_data.columns:
         raise HTTPException(status_code=404, detail="Stock not found")
@@ -1700,7 +1746,7 @@ async def get_var_timeseries(
 ):
     """Get time-series VaR data for plotting - returns pre-calculated data from cache"""
     if price_data is None:
-        raise HTTPException(status_code=500, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     if ticker not in price_data.columns:
         raise HTTPException(status_code=404, detail="Stock not found")
@@ -1834,7 +1880,7 @@ async def post_intrinsic_xai(
             detail="Intrinsic XAI is not configured (set BXAI_API_URL)",
         )
     if price_data is None:
-        raise HTTPException(status_code=503, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     if ticker not in price_data.columns:
         raise HTTPException(status_code=404, detail="Stock not found")
 
@@ -1889,7 +1935,7 @@ async def get_intrinsic_xai_figure(key: str, name: str):
 async def get_portfolio_metrics(request: PortfolioRequest):
     """Calculate portfolio metrics. cash_weight is a zero-return sleeve (dilutes risk)."""
     if price_data is None:
-        raise HTTPException(status_code=500, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     selected_assets = request.selected_assets
     weights = request.weights
@@ -1932,7 +1978,7 @@ async def get_portfolio_metrics(request: PortfolioRequest):
 async def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
     """Get portfolio price history"""
     if price_data is None:
-        raise HTTPException(status_code=500, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     selected_assets = request.selected_assets
     weights = request.weights
@@ -2022,7 +2068,7 @@ async def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
 async def get_portfolio_var_timeseries(request: PortfolioVaRTimeSeriesRequest):
     """Get time-series VaR data for portfolio - similar to asset endpoint"""
     if price_data is None:
-        raise HTTPException(status_code=500, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     selected_assets = request.selected_assets
     weights = request.weights
@@ -2192,7 +2238,7 @@ async def get_portfolio_var_timeseries(request: PortfolioVaRTimeSeriesRequest):
 async def get_market_summary():
     """Get market summary statistics"""
     if price_data is None:
-        raise HTTPException(status_code=500, detail="Data not loaded")
+        raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     # Calculate market summary
     latest_prices = price_data.iloc[-1].dropna()
@@ -2538,9 +2584,7 @@ async def admin_reload_data(
     if x_admin_token != INTERNAL_RELOAD_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid or missing admin token")
 
-    load_data()
-    load_deepvar_results()
-    load_bcpnn_var_results()
+    await asyncio.to_thread(_load_all_data)
     global var_timeseries_cache
     var_timeseries_cache.clear()
     asyncio.create_task(precalculate_var_timeseries_async())
@@ -2584,8 +2628,8 @@ async def trigger_data_update(
         if not success:
             raise HTTPException(status_code=500, detail="Data update failed — check backend logs")
 
-        # Reload data into memory
-        load_data()
+        # Reload data into memory (off the event loop)
+        await asyncio.to_thread(load_data)
 
         # Clear VaR cache so it rebuilds with new data
         global var_timeseries_cache
@@ -2630,7 +2674,7 @@ async def trigger_sentiment_refresh():
                 detail="Sentiment refresh failed — ensure FinBERT is installed"
             )
 
-        load_data()
+        await asyncio.to_thread(load_data)
         return {
             "status": "success",
             "message": "All news sentiment scores updated with FinBERT",
@@ -2758,7 +2802,7 @@ async def _daily_update_loop():
                     ),
                 )
 
-            load_data()
+            await asyncio.to_thread(load_data)
             global var_timeseries_cache
             var_timeseries_cache.clear()
             asyncio.create_task(precalculate_var_timeseries_async())
