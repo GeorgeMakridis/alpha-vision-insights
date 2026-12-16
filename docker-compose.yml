@@ -28,6 +28,9 @@ services:
       - DATA_REFRESH_SENTIMENT=${DATA_REFRESH_SENTIMENT:-false}
       # Wider backfill for news/prices on startup (e.g. 365). Default 10.
       - DATA_UPDATER_DAYS=${DATA_UPDATER_DAYS:-10}
+      # News sentiment: FINBERT_DISABLED=true uses keyword scoring; FINBERT_THREADS caps CPU threads
+      - FINBERT_DISABLED=${FINBERT_DISABLED:-false}
+      - FINBERT_THREADS=${FINBERT_THREADS:-2}
       # After post_start updates disk, backend calls POST /api/admin/reload-data (localhost only).
       - INTERNAL_RELOAD_TOKEN=${INTERNAL_RELOAD_TOKEN:-}
       - SKIP_POST_START_TASKS=${SKIP_POST_START_TASKS:-}

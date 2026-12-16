@@ -7,7 +7,8 @@ Sentiment scored with FinBERT (HuggingFace, runs locally).
 - Prices: Yahoo Finance (free, no API key). Env: ``YFINANCE_DOWNLOAD_RETRIES``,
   ``YFINANCE_RETRY_BACKOFF_BASE_SEC``, ``YFINANCE_RETRY_BACKOFF_MAX_SEC``,
   ``YFINANCE_DOWNLOAD_THREADS`` (default sequential).
-- News: Finnhub (requires FINNHUB_API_KEY at finnhub.io)
+- News: Finnhub (requires FINNHUB_API_KEY at finnhub.io). Saved every 25 tickers.
+  Env: ``FINBERT_DISABLED=true`` (keyword sentiment), ``FINBERT_THREADS`` (default 2).
 - Market cap: Finnhub ``/stock/profile2`` (primary) and Yahoo ``yfinance`` (fallback)
 - Finnhub /stock/candle requires premium; we use Yahoo for prices only.
 """
@@ -182,11 +183,23 @@ def finnhub_get(endpoint: str, params: dict, api_key: str) -> Optional[dict]:
 _finbert_pipeline = None
 _finbert_loaded = False
 
+def _env_true(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("1", "true", "yes")
+
+
 def _load_finbert():
     global _finbert_pipeline, _finbert_loaded
     if _finbert_loaded:
         return _finbert_pipeline
+    _finbert_loaded = True
+    if _env_true("FINBERT_DISABLED"):
+        logger.info("FINBERT_DISABLED set — using keyword sentiment")
+        _finbert_pipeline = None
+        return None
     try:
+        # Cap CPU threads: an unbounded torch thread pool on a many-core server can stall the run.
+        import torch
+        torch.set_num_threads(max(1, int(os.getenv("FINBERT_THREADS", "2"))))
         from transformers import pipeline
         logger.info("Loading FinBERT model (~400MB first time)...")
         _finbert_pipeline = pipeline(
@@ -202,7 +215,6 @@ def _load_finbert():
             "Install: pip install transformers torch"
         )
         _finbert_pipeline = None
-    _finbert_loaded = True
     return _finbert_pipeline
 
 def analyze_sentiment(text: str) -> float:
@@ -211,7 +223,7 @@ def analyze_sentiment(text: str) -> float:
     pipe = _load_finbert()
     if pipe is not None:
         try:
-            r = pipe(text[:512])[0]
+            r = pipe(text[:2000], truncation=True, max_length=512)[0]
             if r['label'] == 'positive': return round(r['score'], 4)
             elif r['label'] == 'negative': return round(-r['score'], 4)
             else: return 0.0
@@ -459,6 +471,18 @@ def _news_articles_cap(days: int) -> int:
     return 10
 
 
+def _save_news_atomic(news_file: Path, news: dict) -> None:
+    """Write to a temp file, then rename, so a crash mid-write never corrupts the news file."""
+    news_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = news_file.with_suffix(news_file.suffix + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(news, f, default=str)
+    os.replace(tmp, news_file)
+
+
+NEWS_SAVE_EVERY = 25  # tickers between partial saves
+
+
 def update_news(api_key: str, days: int = 3) -> bool:
     news_file = DATA_DIR / "news_sentiment_updated.json"
 
@@ -479,91 +503,98 @@ def update_news(api_key: str, days: int = 3) -> bool:
     tickers_finnhub = 0
     tickers_yahoo = 0
 
+    failed_tickers = []
     for i, ticker in enumerate(SP100_TICKERS):
-        csv_col = _csv_col(ticker)
-        ticker_key = f"{csv_col}.US"
-        data = finnhub_get(
-            "/company-news",
-            {"symbol": ticker, "from": from_date, "to": to_date},
-            api_key,
-        )
-        source_name = "finnhub"
-        if not data or not isinstance(data, list):
-            data = []
-
-        if data:
-            tickers_finnhub += 1
-        else:
-            # Provider fallback for sparse company-news coverage
-            data = _fetch_news_yahoo(csv_col, limit=cap)
-            source_name = "yahoo"
-            if data:
-                tickers_yahoo += 1
-
-        added_for_ticker = 0
-        for article in data[:cap]:
-            headline = article.get("headline", "")
-            summary = article.get("summary", "")
-            if not headline:
-                continue
-
-            ts = article.get("datetime", 0)
-            if ts:
-                dt = datetime.fromtimestamp(ts, tz=timezone.utc)
-                a_date = dt.strftime("%Y-%m-%d")
-                a_dt = dt.isoformat()
-            else:
-                a_date = to_date
-                a_dt = article.get("iso_date", datetime.now(timezone.utc).isoformat())
-
-            # Keep date window strict for both sources
-            if a_date < from_date or a_date > to_date:
-                continue
-
-            sentiment = analyze_sentiment(f"{headline}. {summary}" if summary else headline)
-
-            link = article.get("url", "")
-            article_id = compute_article_id(
-                headline,
-                link,
-                a_date,
+        try:
+            csv_col = _csv_col(ticker)
+            ticker_key = f"{csv_col}.US"
+            data = finnhub_get(
+                "/company-news",
+                {"symbol": ticker, "from": from_date, "to": to_date},
+                api_key,
             )
+            source_name = "finnhub"
+            if not data or not isinstance(data, list):
+                data = []
 
-            obj = {
-                "title": headline,
-                "publisher": article.get("source", "Finnhub"),
-                "content": summary or headline,
-                "link": link,
-                "date": a_dt,
-                "symbols": [ticker_key],
-                "sentiment": sentiment,
-                "article_id": article_id,
-            }
+            if data:
+                tickers_finnhub += 1
+            else:
+                # Provider fallback for sparse company-news coverage
+                data = _fetch_news_yahoo(csv_col, limit=cap)
+                source_name = "yahoo"
+                if data:
+                    tickers_yahoo += 1
 
-            if a_date not in existing_news:
-                existing_news[a_date] = {}
-            if ticker_key not in existing_news[a_date]:
-                existing_news[a_date][ticker_key] = []
+            added_for_ticker = 0
+            for article in data[:cap]:
+                headline = article.get("headline", "")
+                summary = article.get("summary", "")
+                if not headline:
+                    continue
 
-            titles = {a.get('title', '') for a in existing_news[a_date][ticker_key]}
-            if headline not in titles:
-                existing_news[a_date][ticker_key].append(obj)
-                new_articles += 1
-                added_for_ticker += 1
+                ts = article.get("datetime", 0)
+                if ts:
+                    dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+                    a_date = dt.strftime("%Y-%m-%d")
+                    a_dt = dt.isoformat()
+                else:
+                    a_date = to_date
+                    a_dt = article.get("iso_date", datetime.now(timezone.utc).isoformat())
 
-        if source_name == "yahoo" and added_for_ticker:
-            logger.debug(f"Yahoo fallback added {added_for_ticker} items for {csv_col}")
+                # Keep date window strict for both sources
+                if a_date < from_date or a_date > to_date:
+                    continue
 
-        if (i + 1) % 25 == 0:
-            logger.info(f"  {i+1}/{len(SP100_TICKERS)} ({new_articles} articles)")
+                sentiment = analyze_sentiment(f"{headline}. {summary}" if summary else headline)
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with open(news_file, 'w') as f:
-        json.dump(existing_news, f, default=str)
+                link = article.get("url", "")
+                article_id = compute_article_id(
+                    headline,
+                    link,
+                    a_date,
+                )
+
+                obj = {
+                    "title": headline,
+                    "publisher": article.get("source", "Finnhub"),
+                    "content": summary or headline,
+                    "link": link,
+                    "date": a_dt,
+                    "symbols": [ticker_key],
+                    "sentiment": sentiment,
+                    "article_id": article_id,
+                }
+
+                if a_date not in existing_news:
+                    existing_news[a_date] = {}
+                if ticker_key not in existing_news[a_date]:
+                    existing_news[a_date][ticker_key] = []
+
+                titles = {a.get('title', '') for a in existing_news[a_date][ticker_key]}
+                if headline not in titles:
+                    existing_news[a_date][ticker_key].append(obj)
+                    new_articles += 1
+                    added_for_ticker += 1
+
+            if source_name == "yahoo" and added_for_ticker:
+                logger.debug(f"Yahoo fallback added {added_for_ticker} items for {csv_col}")
+        except Exception as e:
+            # One bad ticker (odd payload, sentiment error) must not lose the whole run.
+            failed_tickers.append(ticker)
+            logger.warning(f"News update failed for {ticker}: {e}")
+
+        if (i + 1) % NEWS_SAVE_EVERY == 0:
+            # Save progress so a crash or kill later in the run keeps what was fetched.
+            _save_news_atomic(news_file, existing_news)
+            logger.info(f"  {i+1}/{len(SP100_TICKERS)} ({new_articles} articles, saved)")
+
+    _save_news_atomic(news_file, existing_news)
 
     logger.info(
         f"News saved: {new_articles} new articles "
-        f"(finnhub_tickers={tickers_finnhub}, yahoo_fallback_tickers={tickers_yahoo})"
+        f"(finnhub_tickers={tickers_finnhub}, yahoo_fallback_tickers={tickers_yahoo}, "
+        f"failed={len(failed_tickers)}{' ' + ','.join(failed_tickers[:10]) if failed_tickers else ''})"
     )
     return True
 
@@ -721,7 +752,11 @@ def run_update(
 
     if news:
         logger.info("\nUpdating news (Finnhub)...")
-        if not update_news(api_key, days=days):
+        try:
+            if not update_news(api_key, days=days):
+                success = False
+        except Exception as e:
+            logger.error(f"News update crashed: {e}")
             success = False
 
     if market_caps:
