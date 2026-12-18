@@ -19,7 +19,7 @@ export default function PortfolioChart({ selectedAssets, weights, cashWeight = 0
   const [selectedDays, setSelectedDays] = useState<number>(initialDays || 30);
   useEffect(() => setSelectedDays(initialDays || 30), [initialDays]);
 
-  const { data, isLoading, error } = useQuery({
+  const { refetch, data, isLoading, error } = useQuery({
     queryKey: ["portfolio-price-history", selectedAssets, weights, cashWeight, selectedDays],
     queryFn: () => apiService.getPortfolioPriceHistory(selectedAssets, weights, selectedDays, cashWeight),
     enabled: selectedAssets.length > 0 && Object.keys(weights).length > 0,
@@ -46,7 +46,7 @@ export default function PortfolioChart({ selectedAssets, weights, cashWeight = 0
   if (error) {
     return (
       <CardGradient>
-        <EmptyState tone="error" title="Portfolio data could not be loaded" detail={(error as Error).message} />
+        <EmptyState retry={refetch} tone="error" title="Portfolio data could not be loaded" detail={(error as Error).message} />
       </CardGradient>
     );
   }

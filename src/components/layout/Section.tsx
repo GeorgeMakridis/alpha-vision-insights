@@ -49,16 +49,18 @@ export function CardSkeleton({ rows = 4, chart = false, className }: { rows?: nu
 }
 
 interface EmptyStateProps {
+  retry?: () => unknown;
   title: string;
   detail?: ReactNode;
   tone?: "neutral" | "error";
   className?: string;
 }
 
-export function EmptyState({ title, detail, tone = "neutral", className }: EmptyStateProps) {
+export function EmptyState({ retry, title, detail, tone = "neutral", className }: EmptyStateProps) {
   const Icon = tone === "error" ? AlertTriangle : Inbox;
   return (
     <div
+      role={tone === "error" ? "alert" : "status"}
       className={cn(
         "flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-6 py-12 text-center",
         tone === "error" ? "border-red-900/60 text-red-300" : "border-slate-800 text-slate-400",
@@ -67,7 +69,13 @@ export function EmptyState({ title, detail, tone = "neutral", className }: Empty
     >
       <Icon className="h-5 w-5 opacity-70" />
       <p className="text-sm font-medium">{title}</p>
-      {detail && <p className="max-w-md text-xs opacity-80">{detail}</p>}
+      {detail && <p className="max-w-md text-xs">
+        {tone !== "error" || !retry ? detail : /still loading/i.test(String(detail))
+          ? "Data is still loading. Please try again in a minute."
+          : "This request could not finish. Please try again."}
+      </p>}
+      {retry && <button className="rounded-md bg-[var(--brand)] px-3 py-2 text-sm text-white"
+        onClick={() => retry()}>Retry</button>}
     </div>
   );
 }

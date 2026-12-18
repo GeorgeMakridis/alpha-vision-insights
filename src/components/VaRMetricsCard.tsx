@@ -142,7 +142,7 @@ export default function VaRMetricsCard({ ticker, days }: VaRMetricsCardProps) {
                     <p className="text-xs text-muted-foreground">Normal distribution assumption</p>
                   </div>
                   <p className="text-xl font-bold text-dashboard-negative">
-                    {metrics.parametricVaR95 < 0 ? '' : '-'}{Math.abs(metrics.parametricVaR95).toFixed(2)}%
+                    {metrics.parametricVaR95 < 0 ? '' : '-'}{Math.abs(metrics.parametricVaR95).toFixed(1)}%
                   </p>
                 </div>
                 {backtesting.parametricVaR95 && (
@@ -181,7 +181,7 @@ export default function VaRMetricsCard({ ticker, days }: VaRMetricsCardProps) {
                     <p className="text-xs text-muted-foreground">Simulation-based estimation</p>
                   </div>
                   <p className="text-xl font-bold text-dashboard-negative">
-                    {metrics.monteCarloVaR95 < 0 ? '' : '-'}{Math.abs(metrics.monteCarloVaR95).toFixed(2)}%
+                    {metrics.monteCarloVaR95 < 0 ? '' : '-'}{Math.abs(metrics.monteCarloVaR95).toFixed(1)}%
                   </p>
                 </div>
                 {backtesting.monteCarloVaR95 && (
@@ -230,7 +230,7 @@ export default function VaRMetricsCard({ ticker, days }: VaRMetricsCardProps) {
                     <p className="text-xs text-muted-foreground">Normal distribution assumption</p>
                   </div>
                   <p className="text-xl font-bold text-dashboard-negative">
-                    {metrics.parametricVaR99 < 0 ? '' : '-'}{Math.abs(metrics.parametricVaR99).toFixed(2)}%
+                    {metrics.parametricVaR99 < 0 ? '' : '-'}{Math.abs(metrics.parametricVaR99).toFixed(1)}%
                   </p>
                 </div>
                 {backtesting.parametricVaR99 && (
@@ -269,7 +269,7 @@ export default function VaRMetricsCard({ ticker, days }: VaRMetricsCardProps) {
                     <p className="text-xs text-muted-foreground">Simulation-based estimation</p>
                   </div>
                   <p className="text-xl font-bold text-dashboard-negative">
-                    {metrics.monteCarloVaR99 < 0 ? '' : '-'}{Math.abs(metrics.monteCarloVaR99).toFixed(2)}%
+                    {metrics.monteCarloVaR99 < 0 ? '' : '-'}{Math.abs(metrics.monteCarloVaR99).toFixed(1)}%
                   </p>
                 </div>
                 {backtesting.monteCarloVaR99 && (

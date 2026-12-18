@@ -20,7 +20,7 @@ export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChar
   const [selectedDays, setSelectedDays] = useState<number>(initialDays || 30);
   useEffect(() => setSelectedDays(initialDays || 30), [initialDays]);
 
-  const { data: priceHistoryData, isLoading, error } = useQuery({
+  const { refetch, data: priceHistoryData, isLoading, error } = useQuery({
     queryKey: ["stock-price-history", safeTicker, selectedDays],
     queryFn: () => apiService.getStockPriceHistory(safeTicker, selectedDays),
     enabled: !!safeTicker && !!selectedDays,
@@ -49,7 +49,7 @@ export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChar
   if (error) {
     return (
       <CardGradient>
-        <EmptyState tone="error" title="Sentiment data could not be loaded" detail={(error as Error).message} />
+        <EmptyState retry={refetch} tone="error" title="Sentiment data could not be loaded" detail={(error as Error).message} />
       </CardGradient>
     );
   }

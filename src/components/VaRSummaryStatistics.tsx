@@ -103,7 +103,7 @@ const ROWS: { key: string; label: string; hint: string; render: (s: Stats) => Re
     key: "excess",
     label: "Avg excess loss",
     hint: "On breach days, how far the actual return fell below the VaR line.",
-    render: (s) => (s.avgExcessLoss == null ? <span className="text-slate-600">—</span> : `${s.avgExcessLoss.toFixed(2)}%`),
+    render: (s) => (s.avgExcessLoss == null ? <span className="text-slate-600">—</span> : `${s.avgExcessLoss.toFixed(1)}%`),
   },
 ];
 

@@ -1,3 +1,4 @@
+import { EmptyState } from "@/components/layout/Section";
 
 import { CardGradient } from "@/components/ui/card-gradient";
 import { useQuery } from "@tanstack/react-query";
@@ -9,7 +10,7 @@ import { Tooltip, TooltipProvider, TooltipTrigger, TooltipContent } from "@/comp
 /** VaR is a negative % loss; 0 means the model has no value for this selection. */
 function formatVaR(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v) || v === 0) return "n/a";
-  return `−${Math.abs(v).toFixed(2)}%`;
+  return `−${Math.abs(v).toFixed(1)}%`;
 }
 
 interface PortfolioMetricsCardProps {
@@ -24,7 +25,7 @@ export default function PortfolioMetricsCard({
   cashWeight = 0,
 }: PortfolioMetricsCardProps) {
   // Fetch portfolio metrics from API
-  const { data: portfolioData, isLoading, error } = useQuery({
+  const { refetch, data: portfolioData, isLoading, error } = useQuery({
     queryKey: ['portfolio-metrics', selectedAssets, weights, cashWeight],
     queryFn: () => apiService.getPortfolioMetrics(selectedAssets, weights, cashWeight),
     enabled: selectedAssets.length > 0 && Object.keys(weights).length > 0,
@@ -50,10 +51,7 @@ export default function PortfolioMetricsCard({
   if (error) {
     return (
       <CardGradient className="h-[240px] flex flex-col items-center justify-center">
-        <AlertTriangle className="h-8 w-8 text-dashboard-negative mb-2" />
-        <p className="text-dashboard-negative text-center">
-          Error loading portfolio metrics: {error.message || 'Unknown error'}
-        </p>
+        <EmptyState tone="error" title="Portfolio metrics could not be loaded" detail={error.message} retry={refetch} />
       </CardGradient>
     );
   }
@@ -195,7 +193,7 @@ export default function PortfolioMetricsCard({
                   </HoverCard>
                 </div>
                 <p className="text-lg font-semibold text-dashboard-negative">
-                  {metrics.volatility.toFixed(2)}%
+                  {metrics.volatility.toFixed(1)}%
                 </p>
               </div>
             </div>
@@ -219,7 +217,7 @@ export default function PortfolioMetricsCard({
                   </HoverCard>
                 </div>
                 <p className="text-lg font-semibold text-dashboard-positive">
-                  {metrics.returns.toFixed(2)}%
+                  {metrics.returns.toFixed(1)}%
                 </p>
               </div>
             </div>

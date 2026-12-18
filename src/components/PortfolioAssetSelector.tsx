@@ -1,3 +1,4 @@
+import { EmptyState } from "@/components/layout/Section";
 
 import { useQuery } from "@tanstack/react-query";
 import { apiService } from "@/services/api";
@@ -30,7 +31,7 @@ export default function PortfolioAssetSelector({
   onApplyWeights,
   onResetWeights,
 }: PortfolioAssetSelectorProps) {
-  const { data: stocksData, isLoading, error } = useQuery({
+  const { refetch, data: stocksData, isLoading, error } = useQuery({
     queryKey: ["stocks"],
     queryFn: () => apiService.getStocks(),
   });
@@ -52,9 +53,7 @@ export default function PortfolioAssetSelector({
     return (
       <div className="bg-slate-800/30 border border-slate-800 rounded-lg p-4">
         <h3 className="text-lg font-medium mb-4">Portfolio builder</h3>
-        <p className="text-dashboard-negative">
-          Error loading stocks: {error.message || "Unknown error"}
-        </p>
+        <EmptyState tone="error" title="Stocks could not be loaded" detail={error.message} retry={refetch} />
       </div>
     );
   }

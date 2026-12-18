@@ -102,7 +102,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
 
   // Fetch time-series VaR data (with fixed rolling window of 252 days)
   // Always call useQuery unconditionally - use enabled flag to control execution
-  const { data: varTimeSeriesData, isLoading: varTimeSeriesLoading, error: varTimeSeriesError } = useQuery({
+  const { refetch, data: varTimeSeriesData, isLoading: varTimeSeriesLoading, error: varTimeSeriesError } = useQuery({
     queryKey: ['var-timeseries', safeTicker, selectedDays, ROLLING_WINDOW],
     queryFn: () => {
       if (!safeTicker) {
@@ -188,7 +188,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
   if (varTimeSeriesError) {
     return (
       <CardGradient>
-        <EmptyState tone="error" title="VaR data could not be loaded" detail={varTimeSeriesError.message} />
+        <EmptyState retry={refetch} tone="error" title="VaR data could not be loaded" detail={varTimeSeriesError.message} />
       </CardGradient>
     );
   }
@@ -519,7 +519,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
                         {filteredPayload.map((entry, index: number) => {
                           return (
                             <p key={index} style={{ color: entry.color }} className="text-sm">
-                              {entry.name || entry.dataKey}: {formatTooltipValue(entry.value)}
+                              {entry.name || entry.dataKey}: {formatTooltipValue(Number(entry.value))}
                             </p>
                           );
                         })}

@@ -57,9 +57,11 @@ export interface MetricsResponse {
     parametricVaR95?: BacktestingStats;
     monteCarloVaR95?: BacktestingStats;
     deepVaR95?: BacktestingStats;
+    blnnVaR95?: BacktestingStats;
     parametricVaR99?: BacktestingStats;
     monteCarloVaR99?: BacktestingStats;
     deepVaR99?: BacktestingStats;
+    blnnVaR99?: BacktestingStats;
   };
   rolling_window?: number;
 }
@@ -159,6 +161,8 @@ export interface LimeAnalysis {
   /** FinBERT class the word weights explain */
   explainedClass?: SentimentClass | null;
 }
+
+type VaRTimeSeriesResponse = Awaited<ReturnType<ApiService["getVarTimeSeries"]>>;
 
 class ApiService {
   private async request<T>(

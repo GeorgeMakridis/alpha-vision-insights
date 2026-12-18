@@ -136,7 +136,7 @@ export default function RiskChatbot({
           onClick={() => setIsOpen(true)}
           className="fixed bottom-6 right-6 z-50 flex items-center gap-2 px-4 py-3 rounded-full shadow-lg shadow-purple-900/30 transition-all duration-300 hover:scale-105 hover:shadow-purple-800/40 active:scale-95"
           style={{
-            background: "linear-gradient(135deg, #9b87f5 0%, #7c3aed 100%)",
+            background: "var(--brand)",
           }}
         >
           <MessageSquare className="h-5 w-5 text-white" />
@@ -168,7 +168,7 @@ export default function RiskChatbot({
                 className="flex items-center justify-center w-8 h-8 rounded-lg"
                 style={{
                   background:
-                    "linear-gradient(135deg, #9b87f5 0%, #7c3aed 100%)",
+                    "var(--brand)",
                 }}
               >
                 <Bot className="h-4.5 w-4.5 text-white" />
@@ -189,15 +189,15 @@ export default function RiskChatbot({
               {messages.length > 0 && (
                 <button
                   onClick={clearChat}
-                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-300 hover:bg-white/5 transition-colors"
-                  title="Clear chat"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-300 hover:bg-white/5 transition-colors"
+                  aria-label="Clear chat" title="Clear chat"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
               )}
               <button
-                onClick={() => setIsOpen(false)}
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-300 hover:bg-white/5 transition-colors"
+                aria-label="Close risk analyst" onClick={() => setIsOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-300 hover:bg-white/5 transition-colors"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -221,7 +221,7 @@ export default function RiskChatbot({
                 <p className="text-sm text-slate-300 font-medium mb-2">
                   Financial Risk Assistant
                 </p>
-                <p className="text-xs text-slate-500 leading-relaxed max-w-[280px]">
+                <p className="text-xs text-slate-400 leading-relaxed max-w-[280px]">
                   Ask me about VaR metrics, portfolio risk, stock analysis, or
                   news sentiment. I have access to your dashboard data in
                   real-time.
@@ -263,7 +263,7 @@ export default function RiskChatbot({
                     className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 mt-0.5"
                     style={{
                       background:
-                        "linear-gradient(135deg, #9b87f5 0%, #7c3aed 100%)",
+                        "var(--brand)",
                     }}
                   >
                     <Bot className="h-3.5 w-3.5 text-white" />
@@ -302,7 +302,7 @@ export default function RiskChatbot({
                   className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 mt-0.5"
                   style={{
                     background:
-                      "linear-gradient(135deg, #9b87f5 0%, #7c3aed 100%)",
+                      "var(--brand)",
                   }}
                 >
                   <Bot className="h-3.5 w-3.5 text-white" />
@@ -315,7 +315,7 @@ export default function RiskChatbot({
                   }}
                 >
                   <Loader2 className="h-3.5 w-3.5 text-dashboard-accent animate-spin" />
-                  <span className="text-xs text-slate-500">Analyzing...</span>
+                  <span className="text-xs text-slate-400">Analyzing...</span>
                 </div>
               </div>
             )}
@@ -359,7 +359,7 @@ export default function RiskChatbot({
                 }}
               />
               <button
-                onClick={sendMessage}
+                aria-label="Send message" onClick={sendMessage}
                 disabled={!input.trim() || isLoading}
                 className="p-1.5 rounded-lg transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed hover:bg-dashboard-accent/20"
                 style={{
@@ -369,7 +369,7 @@ export default function RiskChatbot({
                 <Send className="h-4 w-4" />
               </button>
             </div>
-            <p className="text-[10px] text-slate-500 text-center mt-1.5 leading-relaxed px-1">
+            <p className="text-[10px] text-slate-400 text-center mt-1.5 leading-relaxed px-1">
               Do not share private, personal, or account information. Messages are sent to
               OpenAI for processing and are not stored by this app.{" "}
               <Link to="/privacy" className="text-dashboard-accent underline">

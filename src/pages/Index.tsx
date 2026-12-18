@@ -229,14 +229,14 @@ const Index = () => {
             <TabsList className="h-10 border border-slate-800 bg-slate-900/80 p-1">
               <TabsTrigger
                 value="asset-analysis"
-                className="gap-2 px-4 data-[state=active]:bg-violet-600 data-[state=active]:text-white"
+                className="gap-2 px-4 data-[state=active]:bg-[var(--brand)] data-[state=active]:text-white"
               >
                 <BarChart className="h-4 w-4" />
                 Single asset
               </TabsTrigger>
               <TabsTrigger
                 value="portfolio-analysis"
-                className="gap-2 px-4 data-[state=active]:bg-violet-600 data-[state=active]:text-white"
+                className="gap-2 px-4 data-[state=active]:bg-[var(--brand)] data-[state=active]:text-white"
               >
                 <TrendingUp className="h-4 w-4" />
                 Portfolio

@@ -21,7 +21,7 @@ export function CardGradient({
   return (
     <Card 
       className={cn(
-        "overflow-hidden border border-slate-800 bg-gradient-to-b from-slate-800 to-slate-900",
+        "min-w-0 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-sm",
         className
       )}
     >
@@ -31,7 +31,7 @@ export function CardGradient({
           {description && <CardDescription>{description}</CardDescription>}
         </CardHeader>
       )}
-      <CardContent>{children}</CardContent>
+      <CardContent className="px-4 pt-5 sm:px-6">{children}</CardContent>
       {footer && <CardFooter>{footer}</CardFooter>}
     </Card>
   );

@@ -86,7 +86,7 @@ export default function PortfolioVaRChart({
   }, [safeDays]);
 
   // Fetch time-series VaR data for portfolio
-  const { data: varTimeSeriesData, isLoading: varTimeSeriesLoading, error: varTimeSeriesError } = useQuery({
+  const { refetch, data: varTimeSeriesData, isLoading: varTimeSeriesLoading, error: varTimeSeriesError } = useQuery({
     queryKey: ['portfolio-var-timeseries', selectedAssets, weights, cashWeight, selectedDays, ROLLING_WINDOW],
     queryFn: () => {
       if (!selectedAssets || selectedAssets.length === 0 || !weights || Object.keys(weights).length === 0) {
@@ -168,7 +168,7 @@ export default function PortfolioVaRChart({
   if (varTimeSeriesError) {
     return (
       <CardGradient>
-        <EmptyState tone="error" title="Portfolio VaR could not be loaded" detail={varTimeSeriesError.message} />
+        <EmptyState retry={refetch} tone="error" title="Portfolio VaR could not be loaded" detail={varTimeSeriesError.message} />
       </CardGradient>
     );
   }
@@ -349,7 +349,7 @@ export default function PortfolioVaRChart({
                         {filteredPayload.map((entry, index: number) => {
                           return (
                             <p key={index} style={{ color: entry.color }} className="text-sm">
-                              {entry.name || entry.dataKey}: {formatTooltipValue(entry.value)}
+                              {entry.name || entry.dataKey}: {formatTooltipValue(Number(entry.value))}
                             </p>
                           );
                         })}

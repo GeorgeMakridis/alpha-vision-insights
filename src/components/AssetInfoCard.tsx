@@ -1,3 +1,4 @@
+import { money } from "@/constants/chartTheme";
 import { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
@@ -24,7 +25,7 @@ function formatMarketCap(cap: number): string {
 function Stat({ label, value, tone, hint }: { label: string; value: string; tone?: "pos" | "neg"; hint?: string }) {
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-4 py-3" title={hint}>
-      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</p>
+      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">{label}</p>
       <p
         className={cn(
           "mt-1 text-lg font-semibold tabular-nums",
@@ -87,7 +88,7 @@ export default function AssetInfoCard({ ticker, selector }: AssetInfoCardProps) 
                 </span>
               </div>
               <div className="mt-2 flex flex-wrap items-baseline gap-3">
-                <span className="text-3xl font-semibold tabular-nums text-slate-50">${stock.price.toFixed(2)}</span>
+                <span className="text-3xl font-semibold tabular-nums text-slate-50">{money.format(stock.price)}</span>
                 <span
                   className={cn(
                     "flex items-center gap-0.5 text-sm font-medium tabular-nums",
@@ -96,9 +97,9 @@ export default function AssetInfoCard({ ticker, selector }: AssetInfoCardProps) 
                 >
                   {up ? <ArrowUpRight className="h-4 w-4" /> : <ArrowDownRight className="h-4 w-4" />}
                   {up ? "+" : "−"}${Math.abs(change).toFixed(2)} ({up ? "+" : "−"}
-                  {Math.abs(changePct).toFixed(2)}%)
+                  {Math.abs(changePct).toFixed(1)}%)
                 </span>
-                {asOf && <span className="text-xs text-slate-500">close {asOf}</span>}
+                {asOf && <span className="text-xs text-slate-400">close {asOf}</span>}
               </div>
             </>
           ) : null}
@@ -107,7 +108,7 @@ export default function AssetInfoCard({ ticker, selector }: AssetInfoCardProps) 
       </div>
 
       {error ? (
-        <EmptyState tone="error" title="Stock data could not be loaded" detail={(error as Error).message} className="mt-5 py-6" />
+        <EmptyState retry={() => [stocksQ, historyQ, metricsQ].filter(q => q.isError).forEach(q => q.refetch())} tone="error" title="Stock data could not be loaded" detail={(error as Error).message} className="mt-5 py-6" />
       ) : (
         <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-5">
           {loading ? (
@@ -143,7 +144,7 @@ export default function AssetInfoCard({ ticker, selector }: AssetInfoCardProps) 
           )}
         </div>
       )}
-      <p className="mt-3 text-[11px] text-slate-500">Metrics use the full daily price history since 2000.</p>
+      <p className="mt-3 text-[11px] text-slate-400">Metrics use the full daily price history since 2000.</p>
     </CardGradient>
   );
 }
