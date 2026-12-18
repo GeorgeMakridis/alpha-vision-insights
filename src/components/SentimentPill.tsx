@@ -10,12 +10,6 @@ export function sentimentTone(value: number | null | undefined, threshold = 0.05
   return "neutral";
 }
 
-const STYLES: Record<SentimentTone, string> = {
-  positive: "border-emerald-800/70 bg-emerald-950/40 text-emerald-300",
-  negative: "border-red-800/70 bg-red-950/40 text-red-300",
-  neutral: "border-slate-700 bg-slate-800/50 text-slate-300",
-};
-
 const LABELS: Record<SentimentTone, string> = {
   positive: "Positive",
   negative: "Negative",
@@ -29,21 +23,22 @@ interface SentimentPillProps {
 }
 
 export function SentimentPill({ value, label, className }: SentimentPillProps) {
+  if (value == null || !Number.isFinite(value)) return <span>Score unavailable</span>;
   const tone = sentimentTone(value);
   const v = Number(value ?? 0);
   return (
     <span
       className={cn(
         "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium",
-        STYLES[tone],
+        `sentiment-pill tone-${tone}`,
         className
       )}
-      title={`FinBERT score ${v >= 0 ? "+" : ""}${v.toFixed(3)} (−1 bearish … +1 bullish; 0 = classified neutral)`}
+      title={`${label ?? "Sentiment"} score ${v >= 0 ? "+" : ""}${v.toFixed(3)} (−1 bearish … +1 bullish; 0 = classified neutral)`}
     >
-      <span className="h-1.5 w-1.5 rounded-full bg-current" />
+      <span className="h-1.5 w-1.5 rounded-full tone-dot" />
       {label ? `${label} · ` : ""}
       {LABELS[tone]}
-      {tone !== "neutral" && <span className="tabular-nums opacity-75">{v.toFixed(2)}</span>}
+      <span className="tabular-nums">{v > 0 ? "+" : ""}{v.toFixed(3)}</span>
     </span>
   );
 }

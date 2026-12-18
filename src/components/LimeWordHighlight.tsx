@@ -1,3 +1,4 @@
+import { MODEL_LABELS } from "@/constants/modelLabels";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Brain, CalendarDays, ExternalLink, Loader2, Newspaper, RotateCw } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -19,16 +20,16 @@ function scheme(cls: SentimentClass | null | undefined) {
   if (cls === "neutral") {
     return {
       value: (w: LimeWord) => w.weight ?? 0,
-      pos: { label: "Toward neutral", rgb: "56, 189, 248" }, // sky-400
-      neg: { label: "Away from neutral", rgb: "251, 191, 36" }, // amber-400
+      pos: { label: "Toward neutral", rgb: "var(--neutral)" },
+      neg: { label: "Away from neutral", rgb: "var(--away)" },
       caption:
-        "FinBERT read this text as neutral. Blue words support the neutral reading; amber words carry tone that pulls away from it.",
+        "FinBERT read this text as neutral. Grey words support a neutral reading. Amber words weaken it.",
     };
   }
   return {
     value: (w: LimeWord) => w.limeValue,
-    pos: { label: "Bullish", rgb: "52, 211, 153" }, // emerald-400
-    neg: { label: "Bearish", rgb: "248, 113, 113" }, // red-400
+    pos: { label: "+ Positive", rgb: "var(--positive)" },
+    neg: { label: "− Negative", rgb: "var(--negative)" },
     caption:
       cls === "negative"
         ? "FinBERT read this text as negative. Red words drive the bearish reading; green words push against it."
@@ -75,7 +76,7 @@ function SummaryMarkdown({ text }: { text: string }) {
         if (/^[-*•]\s/.test(line)) {
           return (
             <p key={i} className="flex gap-2 pl-1">
-              <span className="text-slate-500">•</span>
+              <span className="text-slate-400">•</span>
               <span>{bold(line.replace(/^[-*•]\s/, ""))}</span>
             </p>
           );
@@ -110,7 +111,7 @@ export default function XaiExplanationDialog({
     return m;
   }, [words]);
 
-  const tint = (w: LimeWord, alphaMax = 0.55) => {
+  const tint = (w: LimeWord, alphaMax = 0.35) => {
     const v = s.value(w);
     const a = 0.12 + (Math.abs(v) / maxAbs) * (alphaMax - 0.12);
     return `rgba(${v >= 0 ? s.pos.rgb : s.neg.rgb}, ${a.toFixed(2)})`;
@@ -141,7 +142,7 @@ export default function XaiExplanationDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto border-slate-800 bg-[#0f1524] p-0 text-slate-200">
+      <DialogContent className="w-[calc(100%-1.5rem)] max-w-4xl max-h-[90vh] overflow-y-auto border-slate-800 bg-slate-950 p-0 text-slate-200">
         <DialogHeader className="space-y-3 border-b border-slate-800 px-6 pb-4 pt-6 text-left">
           <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-violet-300">
             <Brain className="h-3.5 w-3.5" />
@@ -162,7 +163,7 @@ export default function XaiExplanationDialog({
                   <CalendarDays className="h-3 w-3" /> {article.date}
                 </span>
               )}
-              {article && <SentimentPill value={article.sentiment} label="FinBERT" />}
+              {article && <SentimentPill value={article.sentiment} label={MODEL_LABELS.newsSentiment.badge} />}
               {cls && (
                 <span className="rounded-full border border-slate-700 px-2 py-0.5 text-slate-300">
                   Explained class: <span className="font-medium capitalize text-slate-100">{cls}</span>
@@ -208,7 +209,7 @@ export default function XaiExplanationDialog({
           )}
 
           {!loading && error && (
-            <div className="flex items-start justify-between gap-4 rounded-lg border border-red-900/60 bg-red-950/30 p-4">
+            <div role="alert" className="flex flex-wrap items-start justify-between gap-4 rounded-lg border border-red-900/60 bg-red-950/30 p-4">
               <div className="flex items-start gap-3">
                 <AlertTriangle className="mt-0.5 h-5 w-5 text-red-400" />
                 <div>
@@ -224,7 +225,9 @@ export default function XaiExplanationDialog({
 
           {!loading && !error && analysis && (
             <>
-              <p className="text-sm text-slate-400">{s.caption}</p>
+              <p className="text-sm leading-relaxed text-slate-300">
+                LIME changes a few words at a time and estimates how each one affects FinBERT’s prediction. {s.caption}
+              </p>
 
               <div className="grid gap-6 lg:grid-cols-5">
                 <section className="lg:col-span-3">
@@ -287,7 +290,7 @@ export default function XaiExplanationDialog({
                 <section className="rounded-lg border border-slate-800 bg-slate-900/40 p-4">
                   <h4 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
                     AI summary
-                    <span className="rounded-full border border-slate-700 px-1.5 py-px text-[10px] normal-case tracking-normal text-slate-500">
+                    <span className="rounded-full border border-slate-700 px-1.5 py-px text-[10px] normal-case tracking-normal text-slate-400">
                       generated from the attributions above
                     </span>
                   </h4>
@@ -295,7 +298,7 @@ export default function XaiExplanationDialog({
                 </section>
               )}
 
-              <p className="text-[11px] leading-relaxed text-slate-500">
+              <p className="text-[11px] leading-relaxed text-slate-400">
                 LIME gives a local approximation of how FinBERT behaves on this text. It explains the model's
                 reading, not the company's prospects, and is not investment advice.
               </p>

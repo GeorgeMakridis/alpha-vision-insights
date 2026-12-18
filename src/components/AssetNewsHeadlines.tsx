@@ -1,3 +1,4 @@
+import { MODEL_LABELS } from "@/constants/modelLabels";
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Brain, ExternalLink, Loader2, Newspaper } from "lucide-react";
@@ -33,12 +34,13 @@ export default function AssetNewsHeadlines({ ticker, days = 60 }: AssetNewsHeadl
   const latestRequest = useRef(0);
 
   const { data: meta } = useQuery({ queryKey: ["meta"], queryFn: () => apiService.getMeta() });
-  const { data: newsData, isLoading, error: newsError } = useQuery({
+  const { data: newsData, isLoading, error: newsError, refetch, isFetching } = useQuery({
     queryKey: ["stock-news", ticker, 10, days],
     queryFn: () => apiService.getStockNews(ticker, 10, days),
     enabled: !!ticker,
   });
 
+  const cutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
   const newsItems = newsData?.news || [];
   const xaiConfigured = meta?.xai_api_configured === true;
 
@@ -62,11 +64,11 @@ export default function AssetNewsHeadlines({ ticker, days = 60 }: AssetNewsHeadl
     } catch (err) {
       if (requestNo === latestRequest.current) {
         setError(
-          xaiConfigured
-            ? err instanceof Error
-              ? err.message
-              : String(err)
-            : "The XAI service is not connected. Set XAI_API_URL on the backend."
+          err instanceof Error && /data is still loading/i.test(err.message)
+            ? "Data is still loading. Please try again in a minute."
+            : xaiConfigured
+              ? "LIME could not analyse this article. Retry in a moment."
+              : "The explanation service is offline. You can still read the source article."
         );
       }
     } finally {
@@ -91,10 +93,10 @@ export default function AssetNewsHeadlines({ ticker, days = 60 }: AssetNewsHeadl
           <ModelBadge kind="lime" />
         </>
       }
-      description={`Headline sentiment scored by FinBERT when ingested. Select Explain to see which words drove a score.`}
+      description={`FinBERT scores each headline from −1 to +1. Open “Why this score?” to see which words influenced it.`}
       aside={
         newsItems.length > 0 ? (
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-slate-400">
             {newsItems.length} latest · {days}-day window
           </span>
         ) : undefined
@@ -108,7 +110,8 @@ export default function AssetNewsHeadlines({ ticker, days = 60 }: AssetNewsHeadl
     return (
       <CardGradient>
         {header}
-        <EmptyState tone="error" title="News could not be loaded" detail={newsError.message} />
+        <EmptyState tone="error" title="News could not be loaded" detail={/data is still loading/i.test(newsError.message) ? "Data is still loading. Please try again in a minute." : "Check your connection and try again."} />
+        <Button disabled={isFetching} onClick={() => refetch()}>{isFetching ? "Loading headlines…" : "Retry"}</Button>
       </CardGradient>
     );
   }
@@ -118,16 +121,21 @@ export default function AssetNewsHeadlines({ ticker, days = 60 }: AssetNewsHeadl
       <CardGradient>
         {header}
         {newsItems.length === 0 ? (
-          <EmptyState title={`No headlines for ${ticker} in the last ${days} days`} detail="News is refreshed daily." />
+          <EmptyState title={`No news since ${cutoff}`} detail={`No headlines were returned for ${ticker} in this period.`} />
         ) : (
           <div className="overflow-hidden rounded-lg border border-slate-800">
-            <Table>
+            <div className="flex flex-wrap gap-x-5 gap-y-2 bg-slate-900 px-4 py-3 text-xs text-slate-200">
+              <span className="tone-positive"><i className="tone-dot" /> Positive above +0.05</span>
+              <span className="tone-neutral"><i className="tone-dot" /> Neutral −0.05 to +0.05</span>
+              <span className="tone-negative"><i className="tone-dot" /> Negative below −0.05</span>
+            </div>
+            <Table className="news-list">
               <TableHeader>
                 <TableRow className="border-slate-800 hover:bg-transparent">
-                  <TableHead className="w-[56%] text-xs uppercase tracking-wide text-slate-500">Headline</TableHead>
-                  <TableHead className="text-xs uppercase tracking-wide text-slate-500">Published</TableHead>
-                  <TableHead className="text-xs uppercase tracking-wide text-slate-500">Sentiment</TableHead>
-                  <TableHead className="w-[120px] text-right text-xs uppercase tracking-wide text-slate-500">
+                  <TableHead className="w-[56%] text-xs uppercase tracking-wide text-slate-400">Headline</TableHead>
+                  <TableHead className="text-xs uppercase tracking-wide text-slate-400">Published</TableHead>
+                  <TableHead className="text-xs uppercase tracking-wide text-slate-400">Sentiment</TableHead>
+                  <TableHead className="w-[120px] text-right text-xs uppercase tracking-wide text-slate-400">
                     Explain
                   </TableHead>
                 </TableRow>
@@ -143,7 +151,7 @@ export default function AssetNewsHeadlines({ ticker, days = 60 }: AssetNewsHeadl
                           href={item.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="group inline-flex items-start gap-1.5 font-medium leading-snug text-slate-100 hover:text-violet-300"
+                          className="group inline-flex items-start gap-1.5 font-medium leading-snug text-slate-100 hover:text-blue-300"
                         >
                           {item.title}
                           <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60" />
@@ -154,10 +162,10 @@ export default function AssetNewsHeadlines({ ticker, days = 60 }: AssetNewsHeadl
                           <Newspaper className="h-3 w-3" />
                           {item.source}
                         </div>
-                        <div className="mt-0.5 pl-[18px] text-slate-500">{item.date}</div>
+                        <div className="mt-0.5 pl-[18px] text-slate-400">{item.date}</div>
                       </TableCell>
                       <TableCell className="py-3">
-                        <SentimentPill value={item.sentiment} />
+                        <SentimentPill value={item.sentiment} label={MODEL_LABELS.newsSentiment.badge} />
                       </TableCell>
                       <TableCell className="py-3 text-right">
                         <Button
@@ -165,11 +173,11 @@ export default function AssetNewsHeadlines({ ticker, days = 60 }: AssetNewsHeadl
                           size="sm"
                           onClick={() => explain(item)}
                           disabled={busy}
-                          className="h-8 gap-1.5 text-violet-300 hover:bg-violet-500/10 hover:text-violet-200"
+                          className="h-8 gap-1.5 text-blue-300 hover:bg-blue-500/10 hover:text-blue-200"
                           title={xaiConfigured ? "Word-level explanation (LIME on FinBERT)" : "XAI service not connected"}
                         >
                           {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Brain className="h-3.5 w-3.5" />}
-                          {busy ? "Working…" : "Explain"}
+                          {busy ? "Working…" : "Why this score?"}
                         </Button>
                       </TableCell>
                     </TableRow>
