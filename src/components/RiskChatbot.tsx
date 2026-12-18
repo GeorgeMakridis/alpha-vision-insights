@@ -44,18 +44,20 @@ export default function RiskChatbot({
     }
   }, [isOpen]);
 
-  const sendMessage = async () => {
-    const trimmed = input.trim();
+  const sendMessage = async (retry = false) => {
+    const trimmed = retry ? messages[messages.length - 1]?.content : input.trim();
     if (!trimmed || isLoading) return;
 
     const userMessage: ChatMessage = { role: "user", content: trimmed };
-    setMessages((prev) => [...prev, userMessage]);
-    setInput("");
+    if (!retry) {
+      setMessages((prev) => [...prev, userMessage]);
+      setInput("");
+    }
     setError(null);
     setIsLoading(true);
 
     try {
-      const history = [...messages, userMessage].map((m) => ({
+      const history = (retry ? messages : [...messages, userMessage]).map((m) => ({
         role: m.role,
         content: m.content,
       }));
@@ -76,7 +78,7 @@ export default function RiskChatbot({
     } catch (err) {
       const message = err instanceof Error ? err.message : "";
       const errorMsg =
-        message.includes("503") || message.includes("API key")
+        /still loading/i.test(message) ? "Data is still loading. Please try again in a minute." : message.includes("API key")
           ? "OpenAI API key not configured. Set OPENAI_API_KEY in the backend."
           : "Failed to get a response. Please try again.";
       setError(errorMsg);
@@ -322,7 +324,9 @@ export default function RiskChatbot({
 
             {error && (
               <div className="mx-2 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/20">
-                <p className="text-xs text-red-400">{error}</p>
+                <p role="alert" className="text-xs text-red-200">{error}</p>
+                <button className="mt-2 text-sm text-blue-200 underline" disabled={isLoading}
+                  onClick={() => sendMessage(true)}>Retry</button>
               </div>
             )}
 
@@ -359,7 +363,7 @@ export default function RiskChatbot({
                 }}
               />
               <button
-                aria-label="Send message" onClick={sendMessage}
+                aria-label="Send message" onClick={() => sendMessage()}
                 disabled={!input.trim() || isLoading}
                 className="p-1.5 rounded-lg transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed hover:bg-dashboard-accent/20"
                 style={{
