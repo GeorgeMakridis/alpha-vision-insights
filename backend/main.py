@@ -14,9 +14,14 @@ import warnings
 warnings.filterwarnings('ignore')
 import requests
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from functools import wraps
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 import threading
 import httpx
 
+import var_cache
 from article_ids import article_storage_id, find_article_in_news_data
 from xai_client import (
     XAIClientError,
@@ -218,7 +223,7 @@ def load_deepvar_results():
     These are produced by compute_deepvar.py which trains the DeepAR model.
     """
     global deepvar_results_cache
-    deepvar_results_cache = {}
+    cache = {}
     
     results_file = Path(__file__).parent / "data" / "deepvar_results" / "deepvar_dashboard.csv"
     
@@ -238,20 +243,21 @@ def load_deepvar_results():
                 'deepBreach95': int(row['deepBreach95']),
                 'deepBreach99': int(row['deepBreach99']),
             }
-            if ticker not in deepvar_results_cache:
-                deepvar_results_cache[ticker] = {}
+            if ticker not in cache:
+                cache[ticker] = {}
             # Index by next_date (chart price date) and origin date for lookups
             for col in ('next_date', 'date'):
                 if col in row and pd.notna(row[col]):
                     date_str = str(row[col])[:10]
-                    deepvar_results_cache[ticker][date_str] = payload
+                    cache[ticker][date_str] = payload
         
-        n_tickers = len(deepvar_results_cache)
-        n_dates = sum(len(dates) for dates in deepvar_results_cache.values())
+        n_tickers = len(cache)
+        n_dates = sum(len(dates) for dates in cache.values())
         date_range = sorted(set(
-            d for dates in deepvar_results_cache.values() for d in dates.keys()
+            d for dates in cache.values() for d in dates.keys()
         ))
         
+        deepvar_results_cache = cache
         print(f"✅ Loaded DeepVaR results: {n_tickers} tickers, {n_dates} data points")
         if date_range:
             print(f"   Date range: {date_range[0]} to {date_range[-1]}")
@@ -267,18 +273,19 @@ def get_deepvar_for_ticker_date(ticker: str, date_str: str) -> Dict[str, float]:
     Look up pre-computed DeepVaR values for a given ticker and date.
     Returns dict with deepVaR95, deepVaR99, deepBreach95, deepBreach99.
     """
-    if ticker in deepvar_results_cache and date_str in deepvar_results_cache[ticker]:
-        return deepvar_results_cache[ticker][date_str]
+    rows = deepvar_results_cache.get(ticker, {})
+    if date_str in rows:
+        return rows[date_str]
     return {'deepVaR95': 0.0, 'deepVaR99': 0.0, 'deepBreach95': 0, 'deepBreach99': 0}
 
 
 def get_latest_deepvar_for_ticker(ticker: str) -> Dict[str, float]:
     """Get the most recent DeepVaR values for a ticker."""
-    if ticker not in deepvar_results_cache or not deepvar_results_cache[ticker]:
+    rows = deepvar_results_cache.get(ticker)
+    if not rows:
         return {'deepVaR95': 0.0, 'deepVaR99': 0.0}
     
-    latest_date = max(deepvar_results_cache[ticker].keys())
-    return deepvar_results_cache[ticker][latest_date]
+    return rows[max(rows)]
 
 
 async def generate_xai_insights(
@@ -423,8 +430,9 @@ def calculate_monte_carlo_var(returns: pd.Series, confidence_level: float = 0.95
     # Note: Using a seed based on the data itself to ensure reproducibility
     # while still allowing variation between different datasets
     seed_value = int(abs(hash(str(returns.iloc[-10:].values.tobytes()))) % 10000)
-    np.random.seed(seed_value)
-    simulated_returns = np.random.normal(mean_return, volatility, n_simulations)
+    # Use the same seeded MT19937 stream without racing other requests.
+    rng = np.random.RandomState(seed_value)
+    simulated_returns = rng.normal(mean_return, volatility, n_simulations)
     
     # VaR is the percentile (exactly as in reference)
     # For 95% confidence: get 5th percentile (worst 5% of outcomes)
@@ -854,96 +862,7 @@ def calculate_var_timeseries_for_asset(
     
     return timeseries_data
 
-def save_var_timeseries_to_disk():
-    """
-    Save pre-calculated VaR time-series cache to CSV files for persistence
-    Saves one CSV file per asset per rolling window: data/var_cache/{ticker}_{window}.csv
-    """
-    global var_timeseries_cache
-    
-    if not var_timeseries_cache:
-        return
-    
-    data_path = Path(__file__).parent / "data" / "var_cache"
-    data_path.mkdir(parents=True, exist_ok=True)
-    
-    saved_files = 0
-    for ticker, windows_data in var_timeseries_cache.items():
-        for window, timeseries_data in windows_data.items():
-            if not timeseries_data:
-                continue
-            
-            # Create DataFrame from timeseries data
-            df = pd.DataFrame(timeseries_data)
-            
-            # Save to CSV
-            csv_file = data_path / f"{ticker}_{window}.csv"
-            df.to_csv(csv_file, index=False)
-            saved_files += 1
-    
-    print(f"💾 Saved {saved_files} VaR time-series files to disk")
-
-def load_var_timeseries_from_disk():
-    """
-    Load pre-calculated VaR time-series from CSV files if they exist
-    Returns True if data was loaded, False otherwise
-    """
-    global var_timeseries_cache
-    
-    data_path = Path(__file__).parent / "data" / "var_cache"
-    if not data_path.exists():
-        return False
-    
-    var_timeseries_cache = {}
-    loaded_files = 0
-    
-    # Find all CSV files matching pattern {ticker}_{window}.csv
-    for csv_file in data_path.glob("*.csv"):
-        try:
-            # Parse filename: {ticker}_{window}.csv
-            filename = csv_file.stem  # Remove .csv extension
-            parts = filename.rsplit('_', 1)  # Split on last underscore
-            if len(parts) != 2:
-                continue
-            
-            ticker = parts[0]
-            window = int(parts[1])
-            
-            # Load CSV
-            df = pd.read_csv(csv_file)
-            
-            # Convert DataFrame back to list of dicts
-            timeseries_data = df.to_dict('records')
-            
-            # Initialize ticker dict if needed
-            if ticker not in var_timeseries_cache:
-                var_timeseries_cache[ticker] = {}
-            
-            var_timeseries_cache[ticker][window] = timeseries_data
-            loaded_files += 1
-        except Exception as e:
-            print(f"Error loading {csv_file}: {e}")
-            continue
-    
-    if loaded_files > 0:
-        # Validate cache has DeepVaR columns (old format needs full recalc)
-        sample = next(
-            (ts[0] for t_data in var_timeseries_cache.values() for ts in t_data.values() if ts),
-            None
-        )
-        if sample is None or "deepVaR95" not in sample:
-            var_timeseries_cache = {}
-            return False
-        total_data_points = sum(
-            len(timeseries)
-            for ticker_data in var_timeseries_cache.values()
-            for timeseries in ticker_data.values()
-        )
-        print(f"📂 Loaded {loaded_files} VaR time-series files from disk ({total_data_points:,} data points)")
-        return True
-    
-    return False
-
+VAR_CACHE_DIR = Path(__file__).parent / "data" / "var_cache"
 _precalc_lock = threading.Lock()
 
 
@@ -966,108 +885,14 @@ def _precalculate_var_timeseries_locked():
 
 
 def _precalculate_var_timeseries():
-    """
-    Pre-calculate VaR time-series for all assets with common rolling windows.
-    Loads from disk if available. If cache exists and price_data has newer dates, appends incrementally.
-    """
-    global var_timeseries_cache, price_data
-    
-    if price_data is None:
+    global var_timeseries_cache
+    prices = price_data
+    if prices is None:
         return
-    
-    rolling_windows = [60, 90, 120, 180, 252, 504]
-    
-    # Try to load from disk first
-    if load_var_timeseries_from_disk():
-        appended = 0
-        # Incremental: append new dates for cached tickers
-        for ticker in list(var_timeseries_cache.keys()):
-            if ticker not in price_data.columns:
-                continue
-            stock_data = price_data[ticker].dropna()
-            if stock_data.empty:
-                continue
-            price_latest = stock_data.index[-1]
-            price_latest_str = price_latest.strftime('%Y-%m-%d') if hasattr(price_latest, 'strftime') else str(price_latest)[:10]
-            
-            for window in rolling_windows:
-                if window not in var_timeseries_cache.get(ticker, {}):
-                    continue
-                cached = var_timeseries_cache[ticker][window]
-                if not cached:
-                    continue
-                last_cached_date = cached[-1].get("date", "")
-                if last_cached_date >= price_latest_str:
-                    continue
-                try:
-                    new_rows = calculate_var_timeseries_for_asset(
-                        ticker, stock_data, window, compute_from_date=last_cached_date
-                    )
-                    if new_rows:
-                        new_rows = [r for r in new_rows if r["date"] > last_cached_date]
-                        if new_rows:
-                            var_timeseries_cache[ticker][window] = cached + new_rows
-                            appended += len(new_rows)
-                except Exception as e:
-                    print(f"Error appending VaR for {ticker} window {window}: {e}")
-        
-        # Full calc for tickers not in cache (e.g. newly added)
-        for ticker in price_data.columns:
-            if ticker == 'Date':
-                continue
-            if ticker not in var_timeseries_cache:
-                stock_data = price_data[ticker].dropna()
-                if stock_data.empty:
-                    continue
-                var_timeseries_cache[ticker] = {}
-                for window in rolling_windows:
-                    try:
-                        timeseries = calculate_var_timeseries_for_asset(ticker, stock_data, window)
-                        var_timeseries_cache[ticker][window] = timeseries
-                        appended += len(timeseries)
-                    except Exception as e:
-                        print(f"Error calculating VaR for {ticker} window {window}: {e}")
-                        var_timeseries_cache[ticker][window] = []
-        
-        if appended > 0:
-            print(f"✅ VaR cache updated ({appended} new points)")
-            save_var_timeseries_to_disk()
-        else:
-            print("✅ Using pre-calculated VaR data from disk")
-        return
-    
-    # Full calculation
-    print("Pre-calculating VaR time-series (with breaches) for all assets (this may take a few minutes)...")
-    var_timeseries_cache = {}
-    ticker_count = 0
-    total_assets = len([c for c in price_data.columns if c != 'Date'])
-    
-    for ticker in price_data.columns:
-        if ticker == 'Date':
-            continue
-        stock_data = price_data[ticker].dropna()
-        if stock_data.empty:
-            continue
-        var_timeseries_cache[ticker] = {}
-        for window in rolling_windows:
-            try:
-                timeseries = calculate_var_timeseries_for_asset(ticker, stock_data, window)
-                var_timeseries_cache[ticker][window] = timeseries
-            except Exception as e:
-                print(f"Error calculating VaR for {ticker} with window {window}: {e}")
-                var_timeseries_cache[ticker][window] = []
-        ticker_count += 1
-        if ticker_count % 10 == 0:
-            print(f"  Processed {ticker_count}/{total_assets} assets...")
-    
-    total_calculations = sum(
-        len(timeseries)
-        for ticker_data in var_timeseries_cache.values()
-        for timeseries in ticker_data.values()
-    )
-    print(f"✅ Pre-calculated VaR time-series for {len(var_timeseries_cache)} assets")
-    print(f"   Total data points: {total_calculations:,} (VaR prices + breaches)")
-    save_var_timeseries_to_disk()
+    snapshot = var_cache.build_snapshot(prices, VAR_CACHE_DIR, calculate_var_timeseries_for_asset)
+    if snapshot:
+        var_timeseries_cache = snapshot
+
 
 def load_data():
     """Load and cache the data files"""
@@ -1082,17 +907,17 @@ def load_data():
         if not price_file.exists() or not news_file.exists():
             raise FileNotFoundError("Data files not found")
         
-        price_data = pd.read_csv(price_file)
-        price_data['Date'] = pd.to_datetime(price_data['Date'])
-        price_data.set_index('Date', inplace=True)
-        price_data.sort_index(inplace=True)
+        prices = pd.read_csv(price_file)
+        prices['Date'] = pd.to_datetime(prices['Date'])
+        prices.set_index('Date', inplace=True)
+        prices.sort_index(inplace=True)
 
         # Load news data
         with open(news_file, 'r') as f:
-            news_data = json.load(f)
+            news = json.load(f)
         
         # Dynamically generate stock info for all stocks in the CSV
-        stock_info.clear()  # Clear the hardcoded entries
+        stocks = {}
         
         # Define sector mappings for common stocks
         sector_mappings = {
@@ -1199,7 +1024,7 @@ def load_data():
         }
         
         # Generate stock info for all stocks in the CSV
-        for ticker in price_data.columns:
+        for ticker in prices.columns:
             if ticker != 'Date':  # Skip the Date column
                 # Get company name (simplified - in real app you'd have a mapping)
                 company_name = ticker.replace('.', ' ').title()
@@ -1227,11 +1052,12 @@ def load_data():
                 # Get sector from mapping or default to "Other"
                 sector = sector_mappings.get(ticker, "Other")
                 
-                stock_info[ticker] = {
+                stocks[ticker] = {
                     "name": company_name,
                     "sector": sector
                 }
         
+        price_data, news_data, stock_info = prices, news, stocks
         print("Data loaded successfully")
 
         load_market_caps()
@@ -1629,21 +1455,41 @@ async def get_stock_news(
         item.pop("sort_ts", None)
     return {"news": news_items[:limit]}
 
+# Isolate expensive work from the event loop and the default executor used
+# by data reloads. The worker limit also applies after a client disconnects.
+_risk_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="risk")
+
+
+def _risk_worker(handler):
+    @wraps(handler)
+    async def dispatch(*args, **kwargs):
+        def compute():
+            # Large history responses also cost CPU to encode.
+            result = handler(*args, **kwargs)
+            return JSONResponse(jsonable_encoder(result))
+
+        return await asyncio.get_running_loop().run_in_executor(_risk_workers, compute)
+
+    return dispatch
+
+
 @app.get("/api/stocks/{ticker}/metrics")
-async def get_stock_metrics(
+@_risk_worker
+def get_stock_metrics(
     ticker: str,
     days: int = Query(None, description="Number of days for backtesting period (uses all data if not specified)"),
     rolling_window: int = Query(None, description="Rolling window size for VaR backtesting (default: VAR_ROLLING_WINDOW_DAYS)")
 ):
     """Get risk metrics for a specific stock - uses pre-calculated breach data from cache"""
-    if price_data is None:
+    prices = price_data
+    if prices is None:
         raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
-    if ticker not in price_data.columns:
+    if ticker not in prices.columns:
         raise HTTPException(status_code=404, detail="Stock not found")
     
     # Get price data for calculations
-    stock_data = price_data[ticker].dropna()
+    stock_data = prices[ticker].dropna()
     if stock_data.empty:
         raise HTTPException(status_code=404, detail="No price data available")
     
@@ -1652,7 +1498,7 @@ async def get_stock_metrics(
         rolling_window = VAR_ROLLING_WINDOW_DAYS
     
     # Round to nearest standard window if not exact match
-    standard_windows = [60, 90, 120, 180, 252, 504]
+    standard_windows = var_cache.WINDOWS
     closest_window = min(standard_windows, key=lambda x: abs(x - rolling_window))
     
     # For metrics calculation, use only the selected period
@@ -1665,19 +1511,13 @@ async def get_stock_metrics(
     returns_for_metrics = stock_data_for_metrics.pct_change().dropna()
     
     # Calculate comprehensive risk metrics using the selected period
-    metrics = await calculate_risk_metrics(ticker, returns_for_metrics)
+    metrics = asyncio.run(calculate_risk_metrics(ticker, returns_for_metrics))
     
     # Try to get backtesting stats from pre-calculated cache
     backtesting_stats = {}
     
-    if ticker in var_timeseries_cache and closest_window in var_timeseries_cache[ticker]:
-        # Use pre-calculated breach data from cache
-        timeseries_data = var_timeseries_cache[ticker][closest_window]
-        
-        # Filter to selected period if days is specified
-        if days and days > 0:
-            timeseries_data = timeseries_data[-days:]
-        
+    timeseries_data = var_cache.records(var_timeseries_cache, ticker, closest_window, days)
+    if timeseries_data:
         # Enrich with DeepVaR breach data from cache (for disk-loaded data that may lack it)
         for day_data in timeseries_data:
             date_str = str(day_data.get("date", ""))[:10]
@@ -1739,16 +1579,18 @@ async def get_stock_metrics(
     }
 
 @app.get("/api/stocks/{ticker}/var-timeseries")
-async def get_var_timeseries(
+@_risk_worker
+def get_var_timeseries(
     ticker: str,
     days: int = Query(None, description="Number of days for time series (uses all data if not specified)"),
     rolling_window: int = Query(None, description="Rolling window size for VaR calculation (default: VAR_ROLLING_WINDOW_DAYS)")
 ):
     """Get time-series VaR data for plotting - returns pre-calculated data from cache"""
-    if price_data is None:
+    prices = price_data
+    if prices is None:
         raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
-    if ticker not in price_data.columns:
+    if ticker not in prices.columns:
         raise HTTPException(status_code=404, detail="Stock not found")
     
     # Use configured rolling window size or default
@@ -1756,19 +1598,14 @@ async def get_var_timeseries(
         rolling_window = VAR_ROLLING_WINDOW_DAYS
     
     # Round to nearest standard window if not exact match
-    standard_windows = [60, 90, 120, 180, 252, 504]
+    standard_windows = var_cache.WINDOWS
     closest_window = min(standard_windows, key=lambda x: abs(x - rolling_window))
     
     # Try to get from pre-calculated cache first
-    timeseries_data = None
-    if ticker in var_timeseries_cache and closest_window in var_timeseries_cache[ticker]:
-        timeseries_data = var_timeseries_cache[ticker][closest_window].copy()
-        print(f"✅ Retrieved pre-calculated VaR data for {ticker} (rolling_window={closest_window}) from cache")
-    
-    # If not in cache, calculate on-demand (fallback)
-    if timeseries_data is None or len(timeseries_data) == 0:
+    timeseries_data = var_cache.records(var_timeseries_cache, ticker, closest_window, days)
+    if not timeseries_data:
         print(f"⚠️  Cache miss for {ticker} (rolling_window={closest_window}), calculating on-demand...")
-        stock_data = price_data[ticker].dropna()
+        stock_data = prices[ticker].dropna()
         if stock_data.empty:
             raise HTTPException(status_code=404, detail="No price data available")
         
@@ -1782,10 +1619,9 @@ async def get_var_timeseries(
         if not timeseries_data:
             raise HTTPException(status_code=400, detail="Not enough data for VaR calculation")
     
-    # If days parameter is provided, return only the last N days
-    if days and days > 0:
-        timeseries_data = timeseries_data[-days:]
-    
+        if days and days > 0:
+            timeseries_data = timeseries_data[-days:]
+
     # Enrich with DeepVaR from pre-computed cache (run compute_deepvar.py to generate)
     # For cache-loaded data, DeepVaR may be missing; for freshly calculated data it's already in day_data
     for i, day_data in enumerate(timeseries_data):
@@ -1932,9 +1768,11 @@ async def get_intrinsic_xai_figure(key: str, name: str):
 
 
 @app.post("/api/portfolio/metrics")
-async def get_portfolio_metrics(request: PortfolioRequest):
+@_risk_worker
+def get_portfolio_metrics(request: PortfolioRequest):
     """Calculate portfolio metrics. cash_weight is a zero-return sleeve (dilutes risk)."""
-    if price_data is None:
+    prices = price_data
+    if prices is None:
         raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     selected_assets = request.selected_assets
@@ -1946,8 +1784,8 @@ async def get_portfolio_metrics(request: PortfolioRequest):
     portfolio_returns = pd.Series(dtype=float)
     
     for ticker, weight in weights.items():
-        if ticker in price_data.columns:
-            stock_data = price_data[ticker].dropna()
+        if ticker in prices.columns:
+            stock_data = prices[ticker].dropna()
             if not stock_data.empty:
                 stock_returns = stock_data.pct_change().dropna()
                 if portfolio_returns.empty:
@@ -1964,7 +1802,7 @@ async def get_portfolio_metrics(request: PortfolioRequest):
     portfolio_ticker = f"PORTFOLIO_{'_'.join(sorted(selected_assets))}"
     
     # Calculate portfolio risk metrics using the same function
-    portfolio_metrics = await calculate_risk_metrics(portfolio_ticker, portfolio_returns)
+    portfolio_metrics = asyncio.run(calculate_risk_metrics(portfolio_ticker, portfolio_returns))
     
     # Calculate backtesting statistics for portfolio
     portfolio_backtesting = calculate_backtesting_stats(portfolio_returns, portfolio_metrics)
@@ -1975,9 +1813,12 @@ async def get_portfolio_metrics(request: PortfolioRequest):
     }
 
 @app.post("/api/portfolio/price-history")
-async def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
+@_risk_worker
+def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
     """Get portfolio price history"""
-    if price_data is None:
+    news = news_data
+    prices = price_data
+    if prices is None:
         raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     selected_assets = request.selected_assets
@@ -1991,11 +1832,11 @@ async def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
     _validate_portfolio_weights(selected_assets, weights, cash_weight)
     
     # Get the last N days of data
-    end_date = price_data.index[-1]
+    end_date = prices.index[-1]
     start_date = end_date - timedelta(days=days)
     
     # Filter data to the requested period
-    period_data = price_data.loc[start_date:end_date]
+    period_data = prices.loc[start_date:end_date]
     
     # Calculate weighted portfolio prices
     portfolio_history = []
@@ -2021,8 +1862,8 @@ async def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
                     stock_sentiment = 0.0
                     stock_volume = 0
                     
-                    if date_str in news_data:
-                        stock_news = news_data[date_str]
+                    if date_str in news:
+                        stock_news = news[date_str]
                         ticker_key = f"{ticker}.US"
                         alt_ticker_key = "BRK-B.US" if ticker == "BRK.B" else None
                         news_key = ticker_key if ticker_key in stock_news else (
@@ -2065,9 +1906,11 @@ async def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
     return {"priceHistory": portfolio_history}
 
 @app.post("/api/portfolio/var-timeseries")
-async def get_portfolio_var_timeseries(request: PortfolioVaRTimeSeriesRequest):
+@_risk_worker
+def get_portfolio_var_timeseries(request: PortfolioVaRTimeSeriesRequest):
     """Get time-series VaR data for portfolio - similar to asset endpoint"""
-    if price_data is None:
+    prices = price_data
+    if prices is None:
         raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     
     selected_assets = request.selected_assets
@@ -2083,7 +1926,7 @@ async def get_portfolio_var_timeseries(request: PortfolioVaRTimeSeriesRequest):
         rolling_window = VAR_ROLLING_WINDOW_DAYS
     
     # Round to nearest standard window if not exact match
-    standard_windows = [60, 90, 120, 180, 252, 504]
+    standard_windows = var_cache.WINDOWS
     closest_window = min(standard_windows, key=lambda x: abs(x - rolling_window))
     
     # Calculate portfolio returns (weighted sum of individual asset returns)
@@ -2091,8 +1934,8 @@ async def get_portfolio_var_timeseries(request: PortfolioVaRTimeSeriesRequest):
     portfolio_prices = pd.Series(dtype=float)
     
     for ticker, weight in weights.items():
-        if ticker in price_data.columns:
-            stock_data = price_data[ticker].dropna()
+        if ticker in prices.columns:
+            stock_data = prices[ticker].dropna()
             if not stock_data.empty:
                 stock_returns = stock_data.pct_change().dropna()
                 stock_prices = stock_data[stock_returns.index]  # Align prices with returns
@@ -2585,8 +2428,6 @@ async def admin_reload_data(
         raise HTTPException(status_code=401, detail="Invalid or missing admin token")
 
     await asyncio.to_thread(_load_all_data)
-    global var_timeseries_cache
-    var_timeseries_cache.clear()
     asyncio.create_task(precalculate_var_timeseries_async())
 
     return {
@@ -2631,9 +2472,6 @@ async def trigger_data_update(
         # Reload data into memory (off the event loop)
         await asyncio.to_thread(load_data)
 
-        # Clear VaR cache so it rebuilds with new data
-        global var_timeseries_cache
-        var_timeseries_cache.clear()
         asyncio.create_task(precalculate_var_timeseries_async())
 
         return {
@@ -2803,8 +2641,6 @@ async def _daily_update_loop():
                 )
 
             await asyncio.to_thread(load_data)
-            global var_timeseries_cache
-            var_timeseries_cache.clear()
             asyncio.create_task(precalculate_var_timeseries_async())
             print("✅ Scheduled update complete, data reloaded")
         except Exception as e:

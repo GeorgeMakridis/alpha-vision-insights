@@ -111,16 +111,7 @@ if [ -n "${BCPNN_VAR_API_URL:-}" ]; then
     python /app/compute_bcpnn_var.py || echo "⚠️  BCPNN VaR update failed, continuing"
 fi
 
-# ── 3. Old VaR cache format ──────────────────────────────────────
-VAR_CACHE_DIR="/app/data/var_cache"
-if [ -d "$VAR_CACHE_DIR" ]; then
-    SAMPLE=$(find "$VAR_CACHE_DIR" -name "*.csv" -print -quit 2>/dev/null)
-    if [ -n "$SAMPLE" ] && ! head -1 "$SAMPLE" | grep -q "deepVaR95"; then
-        echo "🗑️  Old VaR cache (no DeepVaR). Removing..."
-        rm -rf "$VAR_CACHE_DIR"
-    fi
-fi
-
+# The backend validates and atomically repairs each window independently.
 # Final reload: DeepVaR + VaR cache on disk
 echo ""
 reload_in_memory "after DeepVaR"
