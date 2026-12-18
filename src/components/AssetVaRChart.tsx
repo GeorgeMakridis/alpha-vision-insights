@@ -76,7 +76,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
   const safeDays = initialDays || 60;
   
   // All useState hooks must be called first, in the same order every render
-  const [chartData, setChartData] = useState<any[]>([]);
+  const [chartData, setChartData] = useState<Array<{ date: string; price: number }>>([]);
   const [selectedDays, setSelectedDays] = useState<number>(safeDays);
   const [selectedVaRMethods, setSelectedVaRMethods] = useState<string[]>([
     'parametricVaR95',
@@ -140,7 +140,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
           .map((day) => {
             // Identify breaches: price < VaR price level (VaR is negative, so price < VaR price means breach)
             // Initialize breach flags as false instead of using spread operator
-            const result: any = {
+            const result = {
               date: day.date,
               price: day.price,
               // VaR price levels (already calculated in backend)
@@ -205,7 +205,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
   }
 
   // Safely calculate price min/max with fallbacks
-  const prices = chartData.map((d: any) => d?.price).filter((p: any) => typeof p === 'number' && !isNaN(p));
+  const prices = chartData.map((d) => d?.price).filter((p) => typeof p === 'number' && !isNaN(p));
   if (prices.length === 0) {
     return (
       <CardGradient>
@@ -487,7 +487,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
                 if (active && payload && payload.length) {
                   // Filter out duplicate entries - only show unique dataKeys
                   const seen = new Set<string>();
-                  const filteredPayload = payload.filter((entry: any) => {
+                  const filteredPayload = payload.filter((entry) => {
                     // Skip the Area component (it has no dataKey or same as Line)
                     if (!entry.dataKey || entry.dataKey === 'price') {
                       if (seen.has('price')) {
@@ -505,13 +505,13 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
                   });
 
                   // Get the data point to access VaR percentages
-                  const dataPoint = chartData.find((d: any) => d.date === label);
+                  const dataPoint = chartData.find((d) => d.date === label);
                   
                   return (
                     <div className="min-w-[200px] rounded-lg border border-slate-700 bg-slate-900/95 p-3 shadow-xl backdrop-blur">
                       <p className="mb-2 text-xs font-medium text-slate-300">{String(label).slice(0, 10)}</p>
                       <div className="space-y-1.5">
-                        {filteredPayload.map((entry: any, index: number) => {
+                        {filteredPayload.map((entry, index: number) => {
                           return (
                             <p key={index} style={{ color: entry.color }} className="text-sm">
                               {entry.name || entry.dataKey}: {formatTooltipValue(entry.value)}

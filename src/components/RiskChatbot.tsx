@@ -73,9 +73,10 @@ export default function RiskChatbot({
         ...prev,
         { role: "assistant", content: result.response },
       ]);
-    } catch (err: any) {
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
       const errorMsg =
-        err?.message?.includes("503") || err?.message?.includes("API key")
+        message.includes("503") || message.includes("API key")
           ? "OpenAI API key not configured. Set OPENAI_API_KEY in the backend."
           : "Failed to get a response. Please try again.";
       setError(errorMsg);

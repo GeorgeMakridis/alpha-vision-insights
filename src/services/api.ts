@@ -322,7 +322,7 @@ class ApiService {
     weights: Record<string, number>,
     days: number = 30,
     cashWeight: number = 0
-  ): Promise<{ priceHistory: any[] }> {
+  ): Promise<{ priceHistory: PriceHistoryItem[] }> {
     return this.request('/api/portfolio/price-history', {
       method: 'POST',
       body: JSON.stringify({
@@ -378,7 +378,7 @@ class ApiService {
     portfolioWeights?: Record<string, number>,
     conversationHistory?: Array<{ role: string; content: string }>,
     cashWeight: number = 0
-  ): Promise<{ response: string; context_used: any }> {
+  ): Promise<{ response: string; context_used: unknown }> {
     return this.request('/api/chat', {
       method: 'POST',
       body: JSON.stringify({

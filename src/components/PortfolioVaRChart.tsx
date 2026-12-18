@@ -68,7 +68,7 @@ export default function PortfolioVaRChart({
   const safeDays = initialDays || 60;
   
   // All useState hooks must be called first, in the same order every render
-  const [chartData, setChartData] = useState<any[]>([]);
+  const [chartData, setChartData] = useState<Array<{ date: string; price: number }>>([]);
   const [selectedDays, setSelectedDays] = useState<number>(safeDays);
   const [selectedVaRMethods, setSelectedVaRMethods] = useState<string[]>([
     'parametricVaR95',
@@ -112,7 +112,7 @@ export default function PortfolioVaRChart({
         const enhancedData = varTimeSeriesData.timeseries
           .filter((day) => day && typeof day === 'object' && day.date && typeof day.price === 'number')
           .map((day) => {
-            const result: any = {
+            const result = {
               date: day.date,
               price: day.price,
               parametricVaR95Line: (day.parametricVaR95Price && day.parametricVaR95Price > 0) ? day.parametricVaR95Price : day.price,
@@ -180,7 +180,7 @@ export default function PortfolioVaRChart({
     );
   }
 
-  const prices = chartData.map((d: any) => d?.price).filter((p: any) => typeof p === 'number' && !isNaN(p));
+  const prices = chartData.map((d) => d?.price).filter((p) => typeof p === 'number' && !isNaN(p));
   if (prices.length === 0) {
     return (
       <CardGradient>
@@ -325,7 +325,7 @@ export default function PortfolioVaRChart({
               content={({ active, payload, label }) => {
                 if (active && payload && payload.length) {
                   const seen = new Set<string>();
-                  const filteredPayload = payload.filter((entry: any) => {
+                  const filteredPayload = payload.filter((entry) => {
                     if (!entry.dataKey || entry.dataKey === 'price') {
                       if (seen.has('price')) {
                         return false;
@@ -345,7 +345,7 @@ export default function PortfolioVaRChart({
                     <div className="min-w-[200px] rounded-lg border border-slate-700 bg-slate-900/95 p-3 shadow-xl backdrop-blur">
                       <p className="mb-2 text-xs font-medium text-slate-300">{String(label).slice(0, 10)}</p>
                       <div className="space-y-1.5">
-                        {filteredPayload.map((entry: any, index: number) => {
+                        {filteredPayload.map((entry, index: number) => {
                           return (
                             <p key={index} style={{ color: entry.color }} className="text-sm">
                               {entry.name || entry.dataKey}: {formatTooltipValue(entry.value)}
