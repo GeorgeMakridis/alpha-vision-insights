@@ -48,3 +48,5 @@ Paths below /api. Optional fields follow the existing service layer. No changes 
 | privacy | [before](docs/ui/before/privacy-1440.jpg) | [before](docs/ui/before/privacy-375.jpg) |
 | terms | [before](docs/ui/before/terms-1440.jpg) | [before](docs/ui/before/terms-375.jpg) |
 | words | [before](docs/ui/before/words-1440.jpg) | [before](docs/ui/before/words-375.jpg) |
+
+Additional service helpers include GET /health without parameters and the configured analytics script (GET, Umami by default or Plausible). The third-party script handles event collection.
