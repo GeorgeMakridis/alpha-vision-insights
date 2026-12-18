@@ -217,19 +217,47 @@ def _load_finbert():
         _finbert_pipeline = None
     return _finbert_pipeline
 
-def analyze_sentiment(text: str) -> float:
-    if not text or len(text.strip()) < 5:
-        return 0.0
+def _signed_score(result: dict) -> float:
+    if result["label"] == "positive":
+        return round(result["score"], 4)
+    if result["label"] == "negative":
+        return round(-result["score"], 4)
+    return 0.0
+
+
+def analyze_sentiments(texts: List[str]) -> List[float]:
+    """Keep article order even when short inputs are skipped or a batch fails."""
+    scores = [0.0] * len(texts)
+    indices = [i for i, text in enumerate(texts) if text and len(text.strip()) >= 5]
+    if not indices:
+        return scores
     pipe = _load_finbert()
     if pipe is not None:
         try:
-            r = pipe(text[:2000], truncation=True, max_length=512)[0]
-            if r['label'] == 'positive': return round(r['score'], 4)
-            elif r['label'] == 'negative': return round(-r['score'], 4)
-            else: return 0.0
-        except Exception:
-            pass
-    return _keyword_sentiment(text)
+            results = pipe([texts[i] for i in indices], batch_size=16, truncation=True, max_length=512)
+            if len(results) != len(indices):
+                raise ValueError("FinBERT returned an unexpected number of scores")
+            for index, result in zip(indices, results):
+                scores[index] = _signed_score(result)
+            return scores
+        except Exception as exc:
+            logger.warning("FinBERT batch failed (%s). Retrying individually.", type(exc).__name__)
+
+    for index in indices:
+        if pipe is not None:
+            try:
+                result = pipe(texts[index], truncation=True, max_length=512)[0]
+                scores[index] = _signed_score(result)
+                continue
+            except Exception as exc:
+                logger.warning("FinBERT failed for article %d (%s). Using keywords.", index, type(exc).__name__)
+        scores[index] = _keyword_sentiment(texts[index])
+    return scores
+
+
+def analyze_sentiment(text: str) -> float:
+    return analyze_sentiments([text])[0]
+
 
 def _keyword_sentiment(text: str) -> float:
     """Fallback when FinBERT unavailable. Expanded financial keyword lists."""
@@ -505,6 +533,9 @@ def update_news(api_key: str, days: int = 3) -> bool:
 
     failed_tickers = []
     for i, ticker in enumerate(SP100_TICKERS):
+        started = time.monotonic()
+        logger.info("News %d/%d starting %s", i + 1, len(SP100_TICKERS), ticker)
+        added_for_ticker = 0
         try:
             csv_col = _csv_col(ticker)
             ticker_key = f"{csv_col}.US"
@@ -526,7 +557,8 @@ def update_news(api_key: str, days: int = 3) -> bool:
                 if data:
                     tickers_yahoo += 1
 
-            added_for_ticker = 0
+            pending = []
+            seen = {}
             for article in data[:cap]:
                 headline = article.get("headline", "")
                 summary = article.get("summary", "")
@@ -546,7 +578,12 @@ def update_news(api_key: str, days: int = 3) -> bool:
                 if a_date < from_date or a_date > to_date:
                     continue
 
-                sentiment = analyze_sentiment(f"{headline}. {summary}" if summary else headline)
+                if a_date not in seen:
+                    entries = existing_news.get(a_date, {}).get(ticker_key, [])
+                    seen[a_date] = {entry.get("title") for entry in entries}
+                if headline in seen[a_date]:
+                    continue
+                seen[a_date].add(headline)
 
                 link = article.get("url", "")
                 article_id = compute_article_id(
@@ -562,20 +599,18 @@ def update_news(api_key: str, days: int = 3) -> bool:
                     "link": link,
                     "date": a_dt,
                     "symbols": [ticker_key],
-                    "sentiment": sentiment,
                     "article_id": article_id,
                 }
 
-                if a_date not in existing_news:
-                    existing_news[a_date] = {}
-                if ticker_key not in existing_news[a_date]:
-                    existing_news[a_date][ticker_key] = []
+                text = f"{headline}. {summary}" if summary else headline
+                pending.append((a_date, obj, text))
 
-                titles = {a.get('title', '') for a in existing_news[a_date][ticker_key]}
-                if headline not in titles:
-                    existing_news[a_date][ticker_key].append(obj)
-                    new_articles += 1
-                    added_for_ticker += 1
+            scores = analyze_sentiments([text for _, _, text in pending])
+            for (day, obj, _), score in zip(pending, scores):
+                obj["sentiment"] = score
+                existing_news.setdefault(day, {}).setdefault(ticker_key, []).append(obj)
+                new_articles += 1
+                added_for_ticker += 1
 
             if source_name == "yahoo" and added_for_ticker:
                 logger.debug(f"Yahoo fallback added {added_for_ticker} items for {csv_col}")
@@ -584,6 +619,8 @@ def update_news(api_key: str, days: int = 3) -> bool:
             failed_tickers.append(ticker)
             logger.warning(f"News update failed for {ticker}: {e}")
 
+        logger.info("News %d/%d %s: %d added in %.2fs", i + 1, len(SP100_TICKERS),
+                    ticker, added_for_ticker, time.monotonic() - started)
         if (i + 1) % NEWS_SAVE_EVERY == 0:
             # Save progress so a crash or kill later in the run keeps what was fetched.
             _save_news_atomic(news_file, existing_news)
@@ -688,21 +725,24 @@ def refresh_sentiment() -> bool:
 
     updated = 0
     total = 0
-    for a_date in existing_news:
-        for ticker_key in existing_news[a_date]:
-            for article in existing_news[a_date][ticker_key]:
-                total += 1
-                text = f"{article.get('title', '')}. {article.get('content', '')}"
-                new_sentiment = analyze_sentiment(text)
-                if article.get("sentiment") != new_sentiment:
-                    article["sentiment"] = new_sentiment
-                    updated += 1
-                if total % 100 == 0:
-                    logger.info(f"  Processed {total} articles ({updated} updated)")
+    by_ticker = {}
+    for companies in existing_news.values():
+        for ticker, articles in companies.items():
+            by_ticker.setdefault(ticker, []).extend(articles)
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with open(news_file, "w") as f:
-        json.dump(existing_news, f, default=str)
+    for i, (ticker, articles) in enumerate(by_ticker.items(), 1):
+        started = time.monotonic()
+        logger.info("Refresh %d/%d starting %s (%d articles)", i, len(by_ticker), ticker, len(articles))
+        texts = [f"{article.get('title', '')}. {article.get('content', '')}" for article in articles]
+        for article, score in zip(articles, analyze_sentiments(texts)):
+            total += 1
+            if article.get("sentiment") != score:
+                article["sentiment"] = score
+                updated += 1
+        logger.info("Refresh %s finished in %.2fs (%d processed, %d updated)",
+                    ticker, time.monotonic() - started, total, updated)
+
+    _save_news_atomic(news_file, existing_news)
 
     logger.info(f"Sentiment refresh complete: {updated}/{total} articles updated")
     return True
