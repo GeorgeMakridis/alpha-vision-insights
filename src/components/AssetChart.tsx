@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Area, Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { NewsTrends } from "./NewsTrends";
 import { apiService } from "@/services/api";
 import { CardGradient } from "./ui/card-gradient";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
@@ -8,21 +8,11 @@ import { Label } from "./ui/label";
 import { Tooltip as UITooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import ModelBadge from "@/components/legal/ModelBadge";
 import { CardSkeleton, EmptyState, SectionHeader } from "@/components/layout/Section";
-import { shortDate } from "./AssetVaRChart";
+import { series as COLORS } from "@/constants/chartTheme";
 
 interface AssetChartProps {
   ticker: string;
   days?: number;
-}
-
-const COLORS = { price: "#a78bfa", finbert: "#22d3ee", fl: "#f59e0b", news: "#334155" };
-
-function tone(v: number) {
-  if (v >= 0.5) return "bullish";
-  if (v > 0.05) return "slightly bullish";
-  if (v >= -0.05) return "neutral";
-  if (v > -0.5) return "slightly bearish";
-  return "bearish";
 }
 
 export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChartProps) {
@@ -71,10 +61,6 @@ export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChar
     );
   }
 
-  const prices = chartData.map((d) => d.price);
-  const priceMin = Math.min(...prices) * 0.97;
-  const priceMax = Math.max(...prices) * 1.03;
-  const formatPrice = (v: number) => (v >= 1000 ? `$${(v / 1000).toFixed(1)}k` : `$${v.toFixed(0)}`);
 
   return (
     <CardGradient>
@@ -118,14 +104,14 @@ export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChar
           </span>
           <UITooltip>
             <TooltipTrigger asChild>
-              <span className={`flex cursor-help items-center gap-1.5 ${hasFlLine ? "" : "text-slate-500"}`}>
+              <span tabIndex={0} className={`flex cursor-help items-center gap-1.5 ${hasFlLine ? "" : "text-slate-400"}`}>
                 <span
                   className="h-0 w-4 border-t-2 border-dashed"
                   style={{ borderColor: hasFlLine ? COLORS.fl : "#475569" }}
                 />
                 FL-BCPNN sentiment
                 {!hasFlLine && (
-                  <span className="rounded-full border border-slate-700 px-1.5 py-px text-[10px] text-slate-500">
+                  <span className="rounded-full border border-slate-700 px-1.5 py-px text-[10px] text-slate-400">
                     {flOnline ? "no data in period" : "offline"}
                   </span>
                 )}
@@ -143,99 +129,7 @@ export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChar
         </div>
       </TooltipProvider>
 
-      <div className="h-[320px]">
-        <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={chartData} margin={{ top: 8, right: 4, left: 4, bottom: 4 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" vertical={false} />
-            <XAxis
-              dataKey="date"
-              stroke="#334155"
-              tick={{ fill: "#94a3b8", fontSize: 11 }}
-              tickLine={false}
-              tickFormatter={shortDate}
-              minTickGap={36}
-              tickMargin={8}
-            />
-            <YAxis
-              yAxisId="price"
-              orientation="right"
-              domain={[priceMin, priceMax]}
-              stroke="#334155"
-              tick={{ fill: "#94a3b8", fontSize: 11 }}
-              tickLine={false}
-              axisLine={false}
-              tickFormatter={formatPrice}
-              width={52}
-            />
-            <YAxis
-              yAxisId="sentiment"
-              orientation="left"
-              domain={[-1, 1]}
-              ticks={[-1, -0.5, 0, 0.5, 1]}
-              stroke="#334155"
-              tick={{ fill: "#94a3b8", fontSize: 11 }}
-              tickLine={false}
-              axisLine={false}
-              tickFormatter={(v) => (v > 0 ? `+${v}` : String(v))}
-              width={36}
-            />
-            <YAxis yAxisId="volume" orientation="left" domain={[0, (max: number) => Math.max(4, max * 3)]} hide />
-            <Tooltip
-              cursor={{ stroke: "#475569", strokeDasharray: "3 3" }}
-              content={({ active, payload, label }) => {
-                if (!active || !payload?.length) return null;
-                const d = payload[0].payload;
-                return (
-                  <div className="min-w-[190px] rounded-lg border border-slate-700 bg-slate-900/95 p-3 text-xs shadow-xl backdrop-blur">
-                    <p className="mb-2 font-medium text-slate-300">{String(label).slice(0, 10)}</p>
-                    <p style={{ color: COLORS.price }}>Close: ${Number(d.price).toFixed(2)}</p>
-                    {d.sentiment != null ? (
-                      <p style={{ color: COLORS.finbert }}>
-                        FinBERT: {Number(d.sentiment) >= 0 ? "+" : ""}
-                        {Number(d.sentiment).toFixed(2)} ({tone(Number(d.sentiment))})
-                      </p>
-                    ) : (
-                      <p className="text-slate-500">No headlines</p>
-                    )}
-                    {d.sentimentFl != null && (
-                      <p style={{ color: COLORS.fl }}>
-                        FL-BCPNN: {Number(d.sentimentFl) >= 0 ? "+" : ""}
-                        {Number(d.sentimentFl).toFixed(2)} ({tone(Number(d.sentimentFl))})
-                      </p>
-                    )}
-                    {Number(d.volume) > 0 && <p className="mt-1 text-slate-400">{d.volume} headlines</p>}
-                  </div>
-                );
-              }}
-            />
-            <Bar yAxisId="volume" dataKey="volume" fill={COLORS.news} radius={[2, 2, 0, 0]} maxBarSize={10} isAnimationActive={false} />
-            <Area yAxisId="price" type="monotone" dataKey="price" fill={COLORS.price} stroke="none" fillOpacity={0.08} />
-            <Line yAxisId="price" type="monotone" dataKey="price" stroke={COLORS.price} strokeWidth={2} dot={false} />
-            <Line
-              yAxisId="sentiment"
-              type="monotone"
-              dataKey="sentiment"
-              stroke={COLORS.finbert}
-              strokeWidth={2}
-              connectNulls
-              dot={{ r: 2, fill: COLORS.finbert, strokeWidth: 0 }}
-              activeDot={{ r: 4 }}
-            />
-            {hasFlLine && (
-              <Line
-                yAxisId="sentiment"
-                type="monotone"
-                dataKey="sentimentFl"
-                stroke={COLORS.fl}
-                strokeWidth={2}
-                strokeDasharray="4 3"
-                connectNulls
-                dot={false}
-              />
-            )}
-          </ComposedChart>
-        </ResponsiveContainer>
-      </div>
+      <NewsTrends data={chartData} federated={hasFlLine} />
     </CardGradient>
   );
 }

@@ -1,3 +1,4 @@
+import { series, money } from "@/constants/chartTheme";
 import { CardGradient } from "@/components/ui/card-gradient";
 import { useQuery } from "@tanstack/react-query";
 import { apiService } from "@/services/api";
@@ -97,13 +98,13 @@ export default function PortfolioVaRChart({
   });
 
   const varMethods: VaRMethod[] = [
-    { key: 'parametricVaR95', name: 'Parametric VaR 95%', color: '#ef4444', confidence: '95' },
-    { key: 'monteCarloVaR95', name: 'Monte Carlo VaR 95%', color: '#f97316', confidence: '95' },
-    { key: 'deepVaR95', name: 'Deep VaR 95%', color: '#eab308', confidence: '95' },
+    { key: 'parametricVaR95', name: 'Parametric VaR 95%', color: series.parametricVaR95, confidence: '95' },
+    { key: 'monteCarloVaR95', name: 'Monte Carlo VaR 95%', color: series.monteCarloVaR95, confidence: '95' },
+    { key: 'deepVaR95', name: 'Deep VaR 95%', color: series.deepVaR95, confidence: '95' },
     // BCPNN VaR is a single-stock model; it is not offered for portfolios.
-    { key: 'parametricVaR99', name: 'Parametric VaR 99%', color: '#ec4899', confidence: '99' },
-    { key: 'monteCarloVaR99', name: 'Monte Carlo VaR 99%', color: '#8b5cf6', confidence: '99' },
-    { key: 'deepVaR99', name: 'Deep VaR 99%', color: '#06b6d4', confidence: '99' },
+    { key: 'parametricVaR99', name: 'Parametric VaR 99%', color: series.parametricVaR99, confidence: '99' },
+    { key: 'monteCarloVaR99', name: 'Monte Carlo VaR 99%', color: series.monteCarloVaR99, confidence: '99' },
+    { key: 'deepVaR99', name: 'Deep VaR 99%', color: series.deepVaR99, confidence: '99' },
   ];
 
   useEffect(() => {
@@ -200,7 +201,7 @@ export default function PortfolioVaRChart({
   };
 
   const formatTooltipValue = (value: number) => {
-    return `$${value.toFixed(2)}`;
+    return money.format(value);
   };
 
   return (
@@ -253,7 +254,7 @@ export default function PortfolioVaRChart({
         <div className="mb-4 space-y-2">
           {(["95", "99"] as const).map((conf) => (
             <div key={conf} className="flex flex-wrap items-center gap-2">
-              <span className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+              <span className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-wide text-slate-400">
                 {conf}% VaR
               </span>
               {varMethods
@@ -271,7 +272,7 @@ export default function PortfolioVaRChart({
                           className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors ${
                             on
                               ? "border-slate-600 bg-slate-800 text-slate-100"
-                              : "border-slate-800 text-slate-500 hover:border-slate-700 hover:text-slate-300"
+                              : "border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-300"
                           }`}
                         >
                           <span
@@ -299,11 +300,11 @@ export default function PortfolioVaRChart({
       <div className="h-[380px]">
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={chartData} margin={{ top: 8, right: 16, left: 4, bottom: 4 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" vertical={false} />
+            <CartesianGrid strokeDasharray="3 3" stroke={series.grid} vertical={false} />
             <XAxis
               dataKey="date"
               stroke="#334155"
-              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              tick={series.tick}
               tickLine={false}
               tickFormatter={shortDate}
               minTickGap={36}
@@ -313,7 +314,7 @@ export default function PortfolioVaRChart({
               yAxisId="left"
               domain={[priceMin, priceMax]}
               stroke="#334155"
-              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              tick={series.tick}
               tickLine={false}
               axisLine={false}
               tickFormatter={formatYAxisValue}
@@ -364,7 +365,7 @@ export default function PortfolioVaRChart({
               type="natural" 
               dataKey="price" 
               name="Portfolio Value" 
-              stroke="#9b87f5" 
+              stroke={series.price}
               strokeWidth={2}
               dot={false}
             />
@@ -372,7 +373,7 @@ export default function PortfolioVaRChart({
               yAxisId="left"
               type="natural"
               dataKey="price"
-              fill="#9b87f5"
+              fill={series.price}
               stroke="none"
               opacity={0.05}
               legendType="none"
@@ -385,7 +386,7 @@ export default function PortfolioVaRChart({
                 type="natural" 
                 dataKey="parametricVaR95Line" 
                 name="Parametric VaR 95%" 
-                stroke="#ef4444" 
+                stroke={series.parametricVaR95}
                 dot={false}
                 strokeDasharray="3 3" 
                 strokeWidth={1.5}
@@ -397,7 +398,7 @@ export default function PortfolioVaRChart({
                 type="natural" 
                 dataKey="monteCarloVaR95Line" 
                 name="Monte Carlo VaR 95%" 
-                stroke="#f97316" 
+                stroke={series.monteCarloVaR95}
                 dot={false}
                 strokeDasharray="3 3" 
                 strokeWidth={1.5}
@@ -409,7 +410,7 @@ export default function PortfolioVaRChart({
                 type="natural" 
                 dataKey="deepVaR95Line" 
                 name="Deep VaR 95%" 
-                stroke="#eab308" 
+                stroke={series.deepVaR95}
                 dot={false}
                 strokeDasharray="3 3" 
                 strokeWidth={1.5}
@@ -421,7 +422,7 @@ export default function PortfolioVaRChart({
                 type="natural" 
                 dataKey="blnnVaR95Line" 
                 name="BCPNN VaR 95%" 
-                stroke="#10b981" 
+                stroke={series.blnnVaR95}
                 dot={false}
                 strokeDasharray="3 3" 
                 strokeWidth={1.5}
@@ -433,9 +434,9 @@ export default function PortfolioVaRChart({
                 type="natural" 
                 dataKey="parametricVaR99Line" 
                 name="Parametric VaR 99%" 
-                stroke="#ec4899" 
+                stroke={series.parametricVaR99}
                 dot={false}
-                strokeDasharray="3 3" 
+                strokeDasharray="8 4"
                 strokeWidth={1.5}
               />
             )}
@@ -445,9 +446,9 @@ export default function PortfolioVaRChart({
                 type="natural" 
                 dataKey="monteCarloVaR99Line" 
                 name="Monte Carlo VaR 99%" 
-                stroke="#8b5cf6" 
+                stroke={series.monteCarloVaR99}
                 dot={false}
-                strokeDasharray="3 3" 
+                strokeDasharray="8 4"
                 strokeWidth={1.5}
               />
             )}
@@ -457,9 +458,9 @@ export default function PortfolioVaRChart({
                 type="natural" 
                 dataKey="deepVaR99Line" 
                 name="Deep VaR 99%" 
-                stroke="#06b6d4" 
+                stroke={series.deepVaR99}
                 dot={false}
-                strokeDasharray="3 3" 
+                strokeDasharray="8 4"
                 strokeWidth={1.5}
               />
             )}
@@ -469,9 +470,9 @@ export default function PortfolioVaRChart({
                 type="natural" 
                 dataKey="blnnVaR99Line" 
                 name="BCPNN VaR 99%" 
-                stroke="#14b8a6" 
+                stroke={series.blnnVaR99}
                 dot={false}
-                strokeDasharray="3 3" 
+                strokeDasharray="8 4"
                 strokeWidth={1.5}
               />
             )}
