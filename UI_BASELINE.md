@@ -50,3 +50,7 @@ Paths below /api. Optional fields follow the existing service layer. No changes 
 | words | [before](docs/ui/before/words-1440.jpg) | [before](docs/ui/before/words-375.jpg) |
 
 Additional service helpers include GET /health without parameters and the configured analytics script (GET, Umami by default or Plausible). The third-party script handles event collection.
+
+## Backtest review · 843685b
+
+The single-asset Backtest uses the stock and time period selected above it. GET /api/stocks/{ticker}/var-timeseries uses days and rolling_window=252. The same panel displays all four models at 95% and 99%, with tooltips, days tested, observed and expected breaches, Kupiec LR, pass/fail and average excess loss. The [desktop](docs/ui/after/asset-1440.jpg) and [phone](docs/ui/after/asset-375.jpg) captures show the previous layout. The rest of the screen and endpoint inventory above remains applicable.
