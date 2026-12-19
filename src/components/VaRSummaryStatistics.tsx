@@ -151,6 +151,10 @@ export default function VaRSummaryStatistics({ ticker, days }: { ticker: string;
             </table>
           </div>}
       </TooltipProvider>
+      {deep && <p role="note" className="mt-3 text-xs leading-relaxed text-amber-200">
+        <strong>DeepVaR dates need verification.</strong> The data service can match a forecast to the wrong trading day.
+        Treat DeepVaR results as provisional, including comparisons on shared dates.
+      </p>}
       {flat && <p className="mt-3 text-xs text-amber-200">DeepVaR used the same threshold for {deep.longest} consecutive trading days. Check forecast history before interpreting its results.</p>}
       <p className="mt-3 text-xs leading-relaxed text-slate-400">
         Lower pinball loss is better on the same dates. Pinball and excess loss are in percentage points.

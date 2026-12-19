@@ -127,3 +127,20 @@ The service layer also defines GET /health. Its changes are TypeScript annotatio
 | privacy | [before](docs/ui/before/privacy-1440.jpg) · [after](docs/ui/after/privacy-1440.jpg) | [before](docs/ui/before/privacy-375.jpg) · [after](docs/ui/after/privacy-375.jpg) |
 | terms | [before](docs/ui/before/terms-1440.jpg) · [after](docs/ui/after/terms-1440.jpg) | [before](docs/ui/before/terms-375.jpg) · [after](docs/ui/after/terms-375.jpg) |
 | words | [before](docs/ui/before/words-1440.jpg) · [after](docs/ui/after/words-1440.jpg) | [before](docs/ui/before/words-375.jpg) · [after](docs/ui/after/words-375.jpg) |
+
+## Single-asset backtest review
+
+Before [desktop](docs/ui/after/asset-1440.jpg) · [phone](docs/ui/after/asset-375.jpg). After [desktop](docs/ui/after/backtest-1440.jpg) · [phone](docs/ui/after/backtest-375.jpg). New captures use synthetic DEMO data in the isolated component.
+
+- [x] Tested 95% and 99% selection, shared dates, reading guide, repetition warning and page width at 1440 and 375 px in Chrome.
+- [x] Retained four models, sample counts, observed and expected breaches, LR, average excess loss, hints and disclaimer. Added directional Kupiec coverage, Christoffersen independence and mean pinball loss. Use 5% significance and warn below five expected breaches. Excluded rows break transitions. Flag 20 consecutive identical thresholds or a whole shorter sample of at least five.
+- [x] Ran Node and backend tests, TypeScript, lint and production build. No endpoint or model changes.
+- [ ] Live backend and unrelated views remain unverified in this review. Startup jobs may write to protected files.
+
+### Local DeepVaR audit
+
+At 843685b, backend/main.py indexes forecasts by origin and target. On 440 of 441 AAPL trading targets another row overwrote the intended row. The 95% threshold differed on 167. The stock series can also fall back to stale cached forecasts. Index by next_date only, omit targets without an observed trading return and compute breaches against the same realised return displayed in the chart. Do not shift weekend predictions onto Monday. Remove the provisional notice after validating the corrected service.
+
+Across 49,358 saved forecasts, 15,291 targets did not match trading observations. The daily calendar includes forward-filled dates. The historical generator in backend/deepvar/deepar.py can reuse its last prediction when the forecast list runs out. AAPL has 364 identical initial daily 95% thresholds. Review rolling forecast origins before ranking models. No saved forecasts were changed.
+
+A read-only target-date comparison for AAPL over the latest 60 trading observations still found zero 95% breaches versus three expected (approximate Kupiec p = 0.0131). The small sample limits inference.
