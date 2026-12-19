@@ -128,7 +128,7 @@ The service layer also defines GET /health. Its changes are TypeScript annotatio
 | terms | [before](docs/ui/before/terms-1440.jpg) · [after](docs/ui/after/terms-1440.jpg) | [before](docs/ui/before/terms-375.jpg) · [after](docs/ui/after/terms-375.jpg) |
 | words | [before](docs/ui/before/words-1440.jpg) · [after](docs/ui/after/words-1440.jpg) | [before](docs/ui/before/words-375.jpg) · [after](docs/ui/after/words-375.jpg) |
 
-## Single-asset backtest review
+## Initial single-asset backtest review (before backend correction)
 
 Before [desktop](docs/ui/after/asset-1440.jpg) · [phone](docs/ui/after/asset-375.jpg). After [desktop](docs/ui/after/backtest-1440.jpg) · [phone](docs/ui/after/backtest-375.jpg). New captures use synthetic DEMO data in the isolated component.
 
@@ -144,3 +144,17 @@ At 843685b, backend/main.py indexes forecasts by origin and target. On 440 of 44
 Across 49,358 saved forecasts, 15,291 targets did not match trading observations. The daily calendar includes forward-filled dates. The historical generator in backend/deepvar/deepar.py can reuse its last prediction when the forecast list runs out. AAPL has 364 identical initial daily 95% thresholds. Review rolling forecast origins before ranking models. No saved forecasts were changed.
 
 A read-only target-date comparison for AAPL over the latest 60 trading observations still found zero 95% breaches versus three expected (approximate Kupiec p = 0.0131). The small sample limits inference.
+
+## Corrected DeepVaR backtest
+
+Local AAPL response for the last 252 trading days · [desktop](docs/ui/after/aligned-1440.jpg) · [phone](docs/ui/after/aligned-375.jpg)
+
+The full backtest previously used one terminal evaluation forecast per ticker for all 364 transitions of a 365-day window. Full and incremental runs now predict each trading target separately with context ending on the preceding calendar day. The saved model still uses daily, forward-filled inputs. Weekend and holiday targets are excluded. The loader requires a unique one-day target with a realised return and ignores cached DeepVaR fields. The stock endpoints use revised feed prices and recalculate breaches against those observed returns. Missing forecasts appear as gaps. Portfolio thresholds require forecasts for every holding with nonzero weight.
+
+The loader excludes legacy blocks with at least 364 consecutive calendar targets sharing both quantiles, mean and median. This removes the known invalid history in memory. It does not repair shorter fragments or backfill history. Keep the affected dates excluded unless a separate historical rebuild is approved and the model training cutoff is verified.
+
+- [x] Validated 14,567 retained ticker/date pairs against local prices and forecast targets at both levels. The loader excluded 28,392 repeated rows across 78 tickers before filtering out remaining non-trading targets.
+- [x] Replayed the affected interval in memory using the saved model for 76 tickers with complete current price histories. Each had 250 trading targets, at least 249 distinct 95% thresholds and 250 distinct 99% thresholds. This verifies the prediction path, not historical training independence.
+- [x] Compared cached and freshly calculated stock API results for AAPL and MSFT over 60 and 252 days. Tested weighted portfolios, missing targets, duplicate dates, stale snapshots, health under load and rolling contexts. All 17 backend tests and four frontend statistics tests passed with the declared Lightning package supplied temporarily.
+- [x] Verified confidence switching, shared dates, guide and page width in isolated Chrome using the local ASGI response at both widths. AAPL at 95% had 2 breaches over 191 eligible observations, with 9.55 expected. The latest 60 trading days still had zero.
+- [ ] Production, scheduled training, data writes and unrelated live workflows were outside this local verification. No files in the data or model directories were regenerated.

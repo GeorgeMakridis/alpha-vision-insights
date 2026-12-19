@@ -147,11 +147,11 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
               // VaR price levels (already calculated in backend)
               parametricVaR95Line: (day.parametricVaR95Price && day.parametricVaR95Price > 0) ? day.parametricVaR95Price : day.price,
               monteCarloVaR95Line: (day.monteCarloVaR95Price && day.monteCarloVaR95Price > 0) ? day.monteCarloVaR95Price : day.price,
-              deepVaR95Line: (day.deepVaR95Price && day.deepVaR95Price > 0) ? day.deepVaR95Price : day.price,
+              deepVaR95Line: day.deepVaR95 && day.deepVaR95Price > 0 ? day.deepVaR95Price : null,
               blnnVaR95Line: (day.blnnVaR95Price && day.blnnVaR95Price > 0) ? day.blnnVaR95Price : day.price,
               parametricVaR99Line: (day.parametricVaR99Price && day.parametricVaR99Price > 0) ? day.parametricVaR99Price : day.price,
               monteCarloVaR99Line: (day.monteCarloVaR99Price && day.monteCarloVaR99Price > 0) ? day.monteCarloVaR99Price : day.price,
-              deepVaR99Line: (day.deepVaR99Price && day.deepVaR99Price > 0) ? day.deepVaR99Price : day.price,
+              deepVaR99Line: day.deepVaR99 && day.deepVaR99Price > 0 ? day.deepVaR99Price : null,
               blnnVaR99Line: (day.blnnVaR99Price && day.blnnVaR99Price > 0) ? day.blnnVaR99Price : day.price,
               // VaR percentages for tooltip
               parametricVaR95Pct: day.parametricVaR95 || 0,

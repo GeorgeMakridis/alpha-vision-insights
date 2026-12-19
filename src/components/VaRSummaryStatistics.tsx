@@ -151,9 +151,9 @@ export default function VaRSummaryStatistics({ ticker, days }: { ticker: string;
             </table>
           </div>}
       </TooltipProvider>
-      {deep && <p role="note" className="mt-3 text-xs leading-relaxed text-amber-200">
-        <strong>DeepVaR dates need verification.</strong> The data service can match a forecast to the wrong trading day.
-        Treat DeepVaR results as provisional, including comparisons on shared dates.
+      {!shared && deep && deep.n < rows.length && <p role="note" className="mt-3 text-xs leading-relaxed text-slate-300">
+        <strong>DeepVaR coverage.</strong> {deep.n} of {rows.length} days have a usable forecast.
+        Days without a forecast and known duplicate historical predictions are excluded.
       </p>}
       {flat && <p className="mt-3 text-xs text-amber-200">DeepVaR used the same threshold for {deep.longest} consecutive trading days. Check forecast history before interpreting its results.</p>}
       <p className="mt-3 text-xs leading-relaxed text-slate-400">
