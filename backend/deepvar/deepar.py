@@ -388,12 +388,12 @@ class StockReturnPredictor:
             [{"start": window.index[0], "target": window.values}],
             freq=self.freq,
         )
-        try:
-            forecasts = list(self.model.predict(ds))
-        except Exception:
-            return None
-        if not forecasts:
-            return None
+        forecasts = list(self.model.predict(ds))
+        if len(forecasts) != 1:
+            raise ValueError(f"Expected one forecast for {ticker} at {origin}")
+        target = origin + pd.tseries.frequencies.to_offset(self.freq)
+        if pd.Period(forecasts[0].start_date, freq=self.freq) != target.to_period(self.freq):
+            raise ValueError(f"Unexpected forecast target for {ticker} at {origin}")
         samples = forecasts[0].samples[:, 0]
         return {
             "var_5": float(np.quantile(samples, 0.05)),
@@ -414,12 +414,21 @@ class StockReturnPredictor:
             start_idx = int(loc)
         # Origin index: day before first_new so first prediction targets first_new
         start_idx = max(0, start_idx - 1)
-        test_dates = self.returns_data.index[start_idx:]
-        tickers = list(self.returns_data.columns)
+        return self._rolling_backtest(start_idx, list(self.returns_data.columns))
+
+    def _rolling_backtest(self, start_idx, tickers, start_date=None, end_date=None):
+        """Use only the context through the origin. Never score padded targets."""
+        if getattr(self, "model", None) is None:
+            raise ValueError("Load or train a model before backtesting")
+        dates = self.returns_data.index
+        targets = dates[start_idx + 1:].intersection(self.price_data.index)
+        if start_date is not None:
+            targets = targets[targets >= pd.Timestamp(start_date)]
+        if end_date is not None:
+            targets = targets[targets <= pd.Timestamp(end_date)]
         results = []
-        for i in tqdm(range(len(test_dates) - 1), desc="Incremental backtest"):
-            date = test_dates[i]
-            next_date = test_dates[i + 1]
+        for next_date in tqdm(targets, desc="Rolling backtest"):
+            date = dates[dates.get_loc(next_date) - 1]
             actual_returns = self.returns_data.loc[next_date]
             for ticker in tickers:
                 quant = self._predict_single_step_quantiles(ticker, date)
@@ -439,68 +448,16 @@ class StockReturnPredictor:
                         "predicted_median": quant["predicted_median"],
                         "var_5": quant["var_5"],
                         "var_1": quant["var_1"],
-                        "hit_5": actual_return <= quant["var_5"],
-                        "hit_1": actual_return <= quant["var_1"],
+                        "hit_5": actual_return < quant["var_5"],
+                        "hit_1": actual_return < quant["var_1"],
                     }
                 )
         return pd.DataFrame(results)
     
     def run_backtest(self, start_date=None, end_date=None, num_stocks=100, dataset=None):
-        """Run a backtest of the model."""
-        if not hasattr(self, 'forecasts') or len(self.forecasts) == 0:
-            self.predict_all(dataset or self.test_dataset)
-        
-        start_idx = self.val_end_idx
-        test_dates = self.returns_data.index[start_idx:]
-        
-        if num_stocks < len(self.forecasts):
-            backtest_tickers = list(self.forecasts.keys())[:num_stocks]
-        else:
-            backtest_tickers = list(self.forecasts.keys())
-        
-        results = []
-        for i in tqdm(range(len(test_dates) - 1), desc="Running backtest"):
-            date = test_dates[i]
-            next_date = test_dates[i + 1]
-            actual_returns = self.returns_data.loc[next_date]
-            
-            for ticker in backtest_tickers:
-                if ticker not in self.returns_data.columns:
-                    continue
-                pred_entry = self.forecasts[ticker]["predictions"]
-                if isinstance(pred_entry, list):
-                    if len(pred_entry) == 0:
-                        continue
-                    forecast = pred_entry[min(i, len(pred_entry) - 1)]
-                else:
-                    forecast = pred_entry
-                sample_idx = min(i, max(0, forecast.samples.shape[1] - 1))
-                samples = forecast.samples[:, sample_idx]
-                
-                mean_return = samples.mean()
-                median_return = np.median(samples)
-                var_5 = np.quantile(samples, 0.05)
-                var_1 = np.quantile(samples, 0.01)
-                
-                try:
-                    actual_return = actual_returns[ticker]
-                except KeyError:
-                    continue
-                
-                results.append({
-                    'date': date,
-                    'next_date': next_date,
-                    'ticker': ticker,
-                    'actual_return': actual_return,
-                    'predicted_mean': mean_return,
-                    'predicted_median': median_return,
-                    'var_5': var_5,
-                    'var_1': var_1,
-                    'hit_5': actual_return <= var_5,
-                    'hit_1': actual_return <= var_1
-                })
-        
-        backtest_df = pd.DataFrame(results)
+        """Reforecast each origin instead of reusing terminal evaluation samples."""
+        tickers = list(self.returns_data.columns)[:num_stocks]
+        backtest_df = self._rolling_backtest(self.val_end_idx, tickers, start_date, end_date)
         if len(backtest_df) > 0:
             backtest_df.to_csv(self.results_dir / "test_backtest_results.csv", index=False)
             return backtest_df, None

@@ -109,7 +109,7 @@ def main():
             latest_next_str = latest_next.strftime('%Y-%m-%d') if hasattr(latest_next, 'strftime') else str(latest_next)[:10]
 
             # Find first new date in price data (after latest_next)
-            price_dates = pd.to_datetime(predictor.returns_data.index)
+            price_dates = pd.to_datetime(predictor.price_data.index)
             new_dates = price_dates[price_dates > latest_next]
             if len(new_dates) == 0:
                 print("✅ No new dates to process. DeepVaR is up to date.")
@@ -155,7 +155,7 @@ def main():
         predictor.train_all_models()
         predictor.save_model()
     else:
-        print("\n⏭️  Skipping training (--skip-training flag)")
+        predictor.load_model(model_path)
 
     print("\n🔮 Generating predictions on test set...")
     predictor.predict_all()

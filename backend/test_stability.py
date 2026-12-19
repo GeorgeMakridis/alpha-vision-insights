@@ -130,7 +130,7 @@ class RequestTests(unittest.IsolatedAsyncioTestCase):
                 loop.call_soon_threadsafe(both_busy.set)
             if not release.wait(5):
                 raise TimeoutError("health check did not run")
-            return [{"date": "2024-01-02", "price": 100}]
+            return [{"date": "2024-01-02", "price": 100, "actualReturn": 0.0}]
         with patch.object(main, "calculate_var_timeseries_for_asset", slow):
             requests = [asyncio.create_task(self.client.get("/api/stocks/TEST/var-timeseries")) for _ in range(5)]
             try:

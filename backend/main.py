@@ -217,6 +217,51 @@ def load_bcpnn_var_results() -> bool:
         return False
 
 
+def _index_deepvar_results(df, prices):
+    """Match one-calendar-day forecasts to observed trading returns only."""
+    if prices is None:
+        return {}
+    frame = df.copy()
+    for col in ("date", "next_date"):
+        frame[col] = pd.to_datetime(frame[col].astype(str).str[:10], errors="coerce")
+    frame = frame[frame.next_date - frame.date == pd.Timedelta(days=1)]
+    frame = frame.sort_values(["ticker", "next_date"])
+    frame = frame.drop_duplicates(["ticker", "next_date"], keep=False)
+    cache = {}
+    excluded = 0
+    for ticker, group in frame.groupby("ticker"):
+        if ticker not in prices:
+            continue
+        # The legacy full run broadcast one terminal forecast over 365-1
+        # consecutive calendar targets. Match the entire prediction signature,
+        # before discarding non-trading days, without altering saved files.
+        signature = ["deepVaR95", "deepVaR99", "predicted_mean", "predicted_median"]
+        if len(group) >= 364 and set(signature).issubset(group):
+            changes = group[signature].ne(group[signature].shift()).any(axis=1)
+            runs = (changes | group.next_date.diff().ne(pd.Timedelta(days=1))).cumsum()
+            repeated = group.groupby(runs).next_date.transform("size") >= 364
+            excluded += int(repeated.sum())
+            group = group[~repeated]
+        realized = prices[ticker].dropna().pct_change().dropna() * 100
+        group = group[group.next_date.isin(realized.index)]
+        records = {}
+        for row in group.itertuples():
+            q95, q99 = float(row.deepVaR95), float(row.deepVaR99)
+            if not (np.isfinite(q95) and np.isfinite(q99)):
+                continue
+            actual = realized.at[row.next_date]
+            records[row.next_date.strftime("%Y-%m-%d")] = {
+                "deepVaR95": q95, "deepVaR99": q99,
+                "deepBreach95": int(q95 != 0 and actual < q95),
+                "deepBreach99": int(q99 != 0 and actual < q99),
+            }
+        if records:
+            cache[ticker] = records
+    if excluded:
+        print(f"Excluded {excluded} repeated legacy DeepVaR predictions from backtesting")
+    return cache
+
+
 def load_deepvar_results():
     """
     Load pre-computed DeepVaR results from CSV into memory.
@@ -235,22 +280,7 @@ def load_deepvar_results():
     try:
         df = pd.read_csv(results_file)
         
-        for _, row in df.iterrows():
-            ticker = row['ticker']
-            payload = {
-                'deepVaR95': float(row['deepVaR95']),
-                'deepVaR99': float(row['deepVaR99']),
-                'deepBreach95': int(row['deepBreach95']),
-                'deepBreach99': int(row['deepBreach99']),
-            }
-            if ticker not in cache:
-                cache[ticker] = {}
-            # Index by next_date (chart price date) and origin date for lookups
-            for col in ('next_date', 'date'):
-                if col in row and pd.notna(row[col]):
-                    date_str = str(row[col])[:10]
-                    cache[ticker][date_str] = payload
-        
+        cache = _index_deepvar_results(df, price_data)
         n_tickers = len(cache)
         n_dates = sum(len(dates) for dates in cache.values())
         date_range = sorted(set(
@@ -644,8 +674,8 @@ def calculate_backtesting_stats(returns: pd.Series, metrics: Dict[str, float],
     
     # Define methods to backtest (only Parametric and Monte Carlo are recalculated)
     var_methods = [
-        'parametricVaR95', 'monteCarloVaR95', 'deepVaR95', 'blnnVaR95',
-        'parametricVaR99', 'monteCarloVaR99', 'deepVaR99', 'blnnVaR99'
+        'parametricVaR95', 'monteCarloVaR95', 'blnnVaR95',
+        'parametricVaR99', 'monteCarloVaR99', 'blnnVaR99'
     ]
     
     # Use configurable rolling window for VaR calculation
@@ -658,9 +688,9 @@ def calculate_backtesting_stats(returns: pd.Series, metrics: Dict[str, float],
     
     for method in var_methods:
         # Only recalculate Parametric and Monte Carlo VaR
-        # Deep VaR and BLNNVaR use the provided metrics (from API)
+        # BLNNVaR uses the provided metrics (from API)
         if 'parametric' not in method and 'monteCarlo' not in method:
-            # For Deep VaR and BLNNVaR, skip if not available
+            # For BLNNVaR, skip if not available
             if method not in metrics or metrics[method] == 0.0:
                 continue
             # Use constant VaR for these methods (since we can't recalculate from API)
@@ -829,8 +859,8 @@ def calculate_var_timeseries_for_asset(
         deepvar_row = get_deepvar_for_ticker_date(ticker, date_str)
         deep_var_95 = deepvar_row['deepVaR95']
         deep_var_99 = deepvar_row['deepVaR99']
-        deep_breach_95 = deepvar_row['deepBreach95']
-        deep_breach_99 = deepvar_row['deepBreach99']
+        deep_breach_95 = int(deep_var_95 != 0 and actual_return * 100 < deep_var_95)
+        deep_breach_99 = int(deep_var_99 != 0 and actual_return * 100 < deep_var_99)
         deep_var_95_price = prev_price_value * (1 + deep_var_95 / 100)
         deep_var_99_price = prev_price_value * (1 + deep_var_99 / 100)
         
@@ -1473,6 +1503,33 @@ def _risk_worker(handler):
     return dispatch
 
 
+def _stock_records(ticker, window, days, stock):
+    """Align the private cache copy with observed prices after feed revisions."""
+    rows = var_cache.records(var_timeseries_cache, ticker, window, days)
+    if not rows:
+        return []
+    dates = pd.to_datetime([row["date"] for row in rows])
+    # Keep serving the last snapshot during reload. Ignore dates no longer
+    # supported by the feed without starting a full-history calculation.
+    positions = stock.index.get_indexer(dates)
+    values = stock.to_numpy()
+    aligned = []
+    for row, pos in zip(rows, positions):
+        if pos < 1:
+            continue
+        aligned.append(row)
+        price, previous = values[pos], values[pos - 1]
+        actual = float((price / previous - 1) * 100)
+        row.update(price=float(price), actualReturn=actual)
+        for method in ("parametric", "monteCarlo"):
+            for level in (95, 99):
+                key = f"{method}VaR{level}"
+                threshold = row[key]
+                row[key + "Price"] = float(previous * (1 + threshold / 100))
+                row[f"{method}Breach{level}"] = int(actual < threshold)
+    return aligned
+
+
 @app.get("/api/stocks/{ticker}/metrics")
 @_risk_worker
 def get_stock_metrics(
@@ -1516,25 +1573,14 @@ def get_stock_metrics(
     # Try to get backtesting stats from pre-calculated cache
     backtesting_stats = {}
     
-    timeseries_data = var_cache.records(var_timeseries_cache, ticker, closest_window, days)
+    timeseries_data = _stock_records(ticker, closest_window, days, stock_data)
     if timeseries_data:
-        # Enrich with DeepVaR breach data from cache (for disk-loaded data that may lack it)
-        for day_data in timeseries_data:
-            date_str = str(day_data.get("date", ""))[:10]
-            deepvar_row = get_deepvar_for_ticker_date(ticker, date_str)
-            if deepvar_row["deepVaR95"]:
-                day_data["deepBreach95"] = deepvar_row["deepBreach95"]
-            if deepvar_row["deepVaR99"]:
-                day_data["deepBreach99"] = deepvar_row["deepBreach99"]
-        
         # Calculate breach statistics from pre-calculated data
         var_methods = [
             ('parametricVaR95', 'parametricBreach95'),
             ('monteCarloVaR95', 'monteCarloBreach95'),
-            ('deepVaR95', 'deepBreach95'),
             ('parametricVaR99', 'parametricBreach99'),
             ('monteCarloVaR99', 'monteCarloBreach99'),
-            ('deepVaR99', 'deepBreach99'),
         ]
         
         total_days = len(timeseries_data)
@@ -1572,6 +1618,26 @@ def get_stock_metrics(
             period_returns = returns_for_backtesting.tail(days + closest_window)
             backtesting_stats = calculate_backtesting_stats(period_returns, metrics, rolling_window_days=closest_window)
     
+    # Match the chart's exact sample, including its 30-return warm-up on a miss.
+    if not timeseries_data:
+        sample = stock_data.pct_change().dropna().iloc[30:]
+        if days and days > 0:
+            sample = sample.tail(days)
+        timeseries_data = [{"date": date, "actualReturn": value * 100}
+                           for date, value in sample.items()]
+    for level, probability in ((95, 0.05), (99, 0.01)):
+        key = f"deepVaR{level}"
+        hits = []
+        for day in timeseries_data:
+            forecast = get_deepvar_for_ticker_date(ticker, str(day["date"])[:10])[key]
+            if forecast:
+                hits.append(day["actualReturn"] < forecast)
+        backtesting_stats[key] = {
+            "breachCount": int(sum(hits)), "totalDays": len(hits),
+            "expectedBreaches": round(len(hits) * probability, 1),
+            "expectedPercentage": probability * 100,
+        }
+
     return {
         "metrics": metrics,
         "backtesting": backtesting_stats,
@@ -1602,10 +1668,10 @@ def get_var_timeseries(
     closest_window = min(standard_windows, key=lambda x: abs(x - rolling_window))
     
     # Try to get from pre-calculated cache first
-    timeseries_data = var_cache.records(var_timeseries_cache, ticker, closest_window, days)
+    stock_data = prices[ticker].dropna()
+    timeseries_data = _stock_records(ticker, closest_window, days, stock_data)
     if not timeseries_data:
         print(f"⚠️  Cache miss for {ticker} (rolling_window={closest_window}), calculating on-demand...")
-        stock_data = prices[ticker].dropna()
         if stock_data.empty:
             raise HTTPException(status_code=404, detail="No price data available")
         
@@ -1622,20 +1688,20 @@ def get_var_timeseries(
         if days and days > 0:
             timeseries_data = timeseries_data[-days:]
 
-    # Enrich with DeepVaR from pre-computed cache (run compute_deepvar.py to generate)
-    # For cache-loaded data, DeepVaR may be missing; for freshly calculated data it's already in day_data
-    for i, day_data in enumerate(timeseries_data):
-        date_str = str(day_data.get("date", ""))[:10]
-        deepvar_row = get_deepvar_for_ticker_date(ticker, date_str)
-        # Use cache if available, else keep existing (from calculate_var_timeseries_for_asset) or 0
-        day_data["deepVaR95"] = deepvar_row["deepVaR95"] or day_data.get("deepVaR95", 0.0)
-        day_data["deepVaR99"] = deepvar_row["deepVaR99"] or day_data.get("deepVaR99", 0.0)
-        day_data["deepBreach95"] = deepvar_row["deepBreach95"] if deepvar_row["deepVaR95"] else day_data.get("deepBreach95", 0)
-        day_data["deepBreach99"] = deepvar_row["deepBreach99"] if deepvar_row["deepVaR99"] else day_data.get("deepBreach99", 0)
-        price = day_data.get("price", 0)
-        prev_price = timeseries_data[i - 1]["price"] if i > 0 else price
-        day_data["deepVaR95Price"] = prev_price * (1 + day_data["deepVaR95"] / 100) if day_data["deepVaR95"] else price
-        day_data["deepVaR99Price"] = prev_price * (1 + day_data["deepVaR99"] / 100) if day_data["deepVaR99"] else price
+    # Cached rows may predate the current forecast file. Never revive stale values.
+    for day_data in timeseries_data:
+        date_str = str(day_data["date"])[:10]
+        forecast = get_deepvar_for_ticker_date(ticker, date_str)
+        price = day_data["price"]
+        actual = day_data["actualReturn"]
+        prior = price / (1 + actual / 100) if actual > -100 else price
+        for level in (95, 99):
+            key = f"deepVaR{level}"
+            threshold = forecast[key]
+            day_data[key] = threshold
+            day_data[f"deepBreach{level}"] = int(threshold != 0 and actual < threshold)
+            day_data[key + "Price"] = prior * (1 + threshold / 100) if threshold else price
+        prev_price = prior
         # BCPNN VaR (served under the existing blnn* keys for API compatibility)
         bcpnn_row = bcpnn_var_results_cache.get(ticker, {}).get(date_str)
         if bcpnn_row:
@@ -1643,8 +1709,8 @@ def get_var_timeseries(
             day_data["blnnVaR99"] = bcpnn_row["bcpnnVaR99"]
             day_data["blnnVaR95Price"] = prev_price * (1 + bcpnn_row["bcpnnVaR95"] / 100)
             day_data["blnnVaR99Price"] = prev_price * (1 + bcpnn_row["bcpnnVaR99"] / 100)
-            day_data["blnnBreach95"] = bcpnn_row["bcpnnBreach95"]
-            day_data["blnnBreach99"] = bcpnn_row["bcpnnBreach99"]
+            day_data["blnnBreach95"] = int(bool(day_data["blnnVaR95"]) and actual < day_data["blnnVaR95"])
+            day_data["blnnBreach99"] = int(bool(day_data["blnnVaR99"]) and actual < day_data["blnnVaR99"])
         else:
             day_data["blnnVaR95"] = 0.0
             day_data["blnnVaR99"] = 0.0
@@ -2023,6 +2089,10 @@ def get_portfolio_var_timeseries(request: PortfolioVaRTimeSeriesRequest):
         deep_var_99 = 0.0
         for tkr, w in weights.items():
             dv = get_deepvar_for_ticker_date(tkr, date_str)
+            if w and (not dv["deepVaR95"] or not dv["deepVaR99"]):
+                # A partial portfolio is not a forecast for the selected weights.
+                deep_var_95 = deep_var_99 = 0.0
+                break
             deep_var_95 += w * dv["deepVaR95"]
             deep_var_99 += w * dv["deepVaR99"]
         deep_breach_95 = 1 if (deep_var_95 and actual_return < (deep_var_95 / 100)) else 0
