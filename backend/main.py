@@ -1334,6 +1334,22 @@ async def get_stocks():
     
     return {"stocks": stocks}
 
+def _trailing_sentiment(rows, start_date):
+    """Average up to five trading observations, preserving gaps and no look-ahead."""
+    if not rows:
+        return []
+    frame = pd.DataFrame(rows)
+    for column in ("sentiment", "sentimentFl"):
+        if column not in frame:
+            continue
+        observed = frame[column].where(frame.volume > 0)
+        averaged = observed.rolling(5, min_periods=1).mean()
+        # The API uses zero for FinBERT on days without articles, null for FL.
+        frame[column] = averaged.where(observed.notna(), frame[column])
+    selected = frame[frame.date >= str(start_date)[:10]]
+    return selected.astype(object).where(selected.notna(), None).to_dict("records")
+
+
 @app.get("/api/stocks/{ticker}/price-history")
 async def get_stock_price_history(
     ticker: str,
@@ -1360,7 +1376,7 @@ async def get_stock_price_history(
     start_date = latest_date - pd.Timedelta(days=days-1)
     
     # Filter to the last N days from the latest available date
-    recent_data = stock_data[stock_data.index >= start_date]
+    recent_data = stock_data.iloc[max(0, stock_data.index.searchsorted(start_date) - 4):]
     
     use_uc2 = await uc2_sentiment_available()
 
@@ -1403,17 +1419,8 @@ async def get_stock_price_history(
             if fl_score is not None:
                 price_history[i]["sentimentFl"] = float(fl_score)
     
-    # Apply 5-day rolling average to smooth sentiment (avoids flat line when news is sparse)
-    if price_history:
-        df = pd.DataFrame(price_history)
-        df["sentiment"] = df["sentiment"].rolling(window=5, center=True, min_periods=1).mean()
-        if "sentimentFl" in df.columns:
-            df["sentimentFl"] = df["sentimentFl"].rolling(
-                window=5, center=True, min_periods=1
-            ).mean()
-        price_history = df.replace({np.nan: None}).to_dict("records")
-    
-    return {"priceHistory": price_history}
+    return {"priceHistory": _trailing_sentiment(price_history, start_date)}
+
 
 def _parse_article_datetime(dt_val: Any) -> Optional[datetime]:
     """Parse article date from ISO string or epoch; return None if unparseable."""
@@ -1892,10 +1899,10 @@ def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
     
     # Get the last N days of data
     end_date = prices.index[-1]
-    start_date = end_date - timedelta(days=days)
+    start_date = end_date - timedelta(days=days - 1)
     
     # Filter data to the requested period
-    period_data = prices.loc[start_date:end_date]
+    period_data = prices.iloc[max(0, prices.index.searchsorted(start_date) - 4):]
     
     # Calculate weighted portfolio prices
     portfolio_history = []
@@ -1908,6 +1915,7 @@ def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
         # Calculate weighted sentiment from news data for this date
         date_str = date.strftime("%Y-%m-%d")
         total_weight = 0.0
+        news_weight = 0.0
         
         # Equity prices only; cash_weight has no price series
         for ticker, weight in weights.items():
@@ -1940,14 +1948,15 @@ def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
                         stock_volume = 0
                     
                     # Add weighted sentiment and volume to portfolio
+                    if stock_volume:
+                        news_weight += weight
                     portfolio_sentiment += stock_sentiment * weight
-                    portfolio_volume += stock_volume * weight
+                    portfolio_volume += stock_volume if weight > 0 else 0
         
         if portfolio_price > 0:
             # Normalize sentiment by total weight if we have weights
             if total_weight > 0:
-                portfolio_sentiment = portfolio_sentiment / total_weight
-                portfolio_volume = portfolio_volume / total_weight
+                portfolio_sentiment = portfolio_sentiment / news_weight if news_weight else 0.0
             
             portfolio_history.append({
                 "date": date.strftime("%Y-%m-%d"),
@@ -1956,13 +1965,8 @@ def get_portfolio_price_history(request: PortfolioPriceHistoryRequest):
                 "volume": int(portfolio_volume)
             })
     
-    # Apply 5-day rolling average to smooth sentiment
-    if portfolio_history:
-        df = pd.DataFrame(portfolio_history)
-        df["sentiment"] = df["sentiment"].rolling(window=5, center=True, min_periods=1).mean()
-        portfolio_history = df.to_dict("records")
-    
-    return {"priceHistory": portfolio_history}
+    return {"priceHistory": _trailing_sentiment(portfolio_history, start_date)}
+
 
 @app.post("/api/portfolio/var-timeseries")
 @_risk_worker

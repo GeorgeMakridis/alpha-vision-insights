@@ -64,7 +64,7 @@ export default function PortfolioChart({ selectedAssets, weights, cashWeight = 0
     <CardGradient>
       <SectionHeader
         title="Portfolio performance & news sentiment"
-        description={`Weighted portfolio value with the weighted average FinBERT sentiment of the holdings' headlines. ${newsDays} of ${chartData.length} trading days have headlines.`}
+        description={`Weighted portfolio value with the trailing 5-trading-day weighted FinBERT sentiment of the holdings' headlines. ${newsDays} of ${chartData.length} trading days have headlines.`}
         aside={
           <div className="flex items-center gap-2">
             <Label htmlFor="portfolio-perf-period" className="text-xs text-slate-400">

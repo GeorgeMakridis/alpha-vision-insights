@@ -9,6 +9,7 @@ FinBERT / AlphaVision keep working when this service is down or has no GPU/model
 from __future__ import annotations
 
 import logging
+import threading
 import os
 import sys
 from pathlib import Path
@@ -64,6 +65,8 @@ class PredictResponse(BaseModel):
 
 
 app = FastAPI(title="UC2 Federated Sentiment", version="1.0.0")
+# Native inference uses one simulator, process-wide cwd and scratch files.
+_inference_lock = threading.Lock()
 _classifier = None
 _model_dir: Optional[Path] = None
 _load_error: Optional[str] = None
@@ -123,6 +126,11 @@ def health() -> Dict[str, Any]:
 
 @app.post("/predict", response_model=PredictResponse)
 def predict(body: PredictRequest) -> PredictResponse:
+    with _inference_lock:
+        return _predict_locked(body)
+
+
+def _predict_locked(body: PredictRequest) -> PredictResponse:
     _try_load()
     if _classifier is None:
         raise HTTPException(

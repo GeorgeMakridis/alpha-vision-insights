@@ -57,10 +57,10 @@ export function NewsTrends({ data, portfolio = false, federated = false }: {
               {key === "price" && <Area type="monotone" dataKey="price" fill={series.price} fillOpacity={.1}
                 stroke={series.price} strokeWidth={2} dot={false} />}
               {key === "sentiment" && <Line name={MODEL_LABELS.newsSentiment.badge} type="monotone"
-                dataKey="sentiment" stroke={series.finbert} strokeWidth={2} connectNulls dot={{ r: 2 }} />}
+                dataKey="sentiment" stroke={series.finbert} strokeWidth={2} dot={{ r: 2 }} />}
               {key === "sentiment" && federated && <Line name={MODEL_LABELS.uc2Sentiment.badge}
                 type="monotone" dataKey="sentimentFl" stroke={series.fl} strokeWidth={2}
-                strokeDasharray="4 3" connectNulls dot={false} />}
+                strokeDasharray="4 3" dot={{ r: 2 }} />}
               {key === "volume" && <Bar dataKey="volume" fill={series.news} radius={[2, 2, 0, 0]}
                 maxBarSize={10} isAnimationActive={false} />}
             </ComposedChart>

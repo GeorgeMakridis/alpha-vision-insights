@@ -72,7 +72,7 @@ export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChar
             <ModelBadge kind="uc2Sentiment" />
           </>
         }
-        description={`Daily average sentiment of ${safeTicker} headlines (−1 bearish … +1 bullish) against the closing price. ${newsDays} of ${chartData.length} trading days have headlines; days without news are left blank.`}
+        description={`Trailing 5-trading-day average sentiment of ${safeTicker} headlines (−1 bearish … +1 bullish) against the closing price. ${newsDays} of ${chartData.length} trading days have headlines; days without news are left blank.`}
         aside={
           <div className="flex items-center gap-2">
             <Label htmlFor="period-select-sentiment" className="text-xs text-slate-400">

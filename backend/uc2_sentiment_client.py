@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 from typing import Dict, List, Optional
 
@@ -104,7 +105,23 @@ async def score_texts(texts: List[str]) -> List[Optional[float]]:
                         score = float(result["score"])
                     except (KeyError, TypeError, ValueError):
                         continue
-                    score = max(-1.0, min(1.0, score))
+                    # Never display malformed values, empty encodings or a
+                    # score that belongs to a different article in the batch.
+                    if (not math.isfinite(score) or abs(score) > 1
+                            or result.get("known_features") == 0
+                            or result.get("text", chunk_texts[pos]) != chunk_texts[pos]):
+                        continue
+                    probabilities = result.get("probabilities")
+                    if probabilities is not None:
+                        try:
+                            positive = float(probabilities["Positive"])
+                            negative = float(probabilities["Negative"])
+                            neutral = float(probabilities["Neutral"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        if (not all(0 <= p <= 1 for p in (positive, neutral, negative))
+                                or not math.isclose(score, positive - negative, abs_tol=1e-5)):
+                            continue
                     _score_cache[_text_key(chunk_texts[pos])] = score
                     out[idx] = score
     except Exception as exc:
@@ -116,6 +133,10 @@ async def score_texts(texts: List[str]) -> List[Optional[float]]:
 def _article_text(article: dict) -> str:
     title = (article.get("title") or "").strip()
     content = (article.get("content") or "").strip()
+    # The encoder keeps only the first 256 tokens. Include the headline
+    # before the summary, matching the FinBERT article input.
+    if title and content and not content.startswith(title):
+        return f"{title}. {content}"
     return content or title
 
 
