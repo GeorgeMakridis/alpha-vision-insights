@@ -84,8 +84,8 @@ def build_window_input(
                     status_code=400,
                 )
             payload["dates"] = dates
-        if ticker:
-            payload["ticker"] = ticker
+        # BXAI resolves a ticker against its own catalogue before looking
+        # at explicit returns. Never mix the two input modes.
         return payload
 
     if not ticker:

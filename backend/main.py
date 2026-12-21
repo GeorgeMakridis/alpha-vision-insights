@@ -1733,7 +1733,7 @@ def _bxai_log_returns_window(
     Build 252 daily log returns (oldest first) from AlphaVision prices.
 
     Returns (log_returns, dates, resolved_end). If history is too short, returns
-    (None, None, end) so the caller can fall back to bxai's own ticker+end input.
+    (None, None, end) so the caller can reject an incomplete local window.
     """
     if price_data is None or ticker not in price_data.columns:
         return None, None, end
@@ -1754,7 +1754,7 @@ def _bxai_log_returns_window(
         return None, None, resolved_end
 
     window_prices = series.tail(BXAI_WINDOW_LEN + 1)
-    log_rets = np.log(window_prices / window_prices.shift(1)).dropna()
+    log_rets = np.log(window_prices).diff().dropna()
     if len(log_rets) != BXAI_WINDOW_LEN:
         return None, None, resolved_end
 
@@ -1787,29 +1787,22 @@ async def post_intrinsic_xai(
         raise HTTPException(status_code=404, detail="Stock not found")
 
     log_returns, dates, resolved_end = _bxai_log_returns_window(ticker, end)
+    if log_returns is None or dates is None:
+        raise HTTPException(status_code=422, detail="A complete local BCPNN window is required")
     try:
-        if log_returns is not None:
-            explanation = await explain_uc2_window(
-                ticker=ticker,
-                end=resolved_end,
-                log_returns=log_returns,
-                dates=dates,
-            )
-            input_mode = "log_returns"
-        else:
-            explanation = await explain_uc2_window(
-                ticker=ticker,
-                end=resolved_end or end,
-            )
-            input_mode = "ticker_end"
+        explanation = await explain_uc2_window(
+            ticker=ticker, end=resolved_end, log_returns=log_returns, dates=dates,
+        )
     except BxaiClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     summary = explanation.get("summary") or {}
+    if summary.get("window") != [dates[0], dates[-1]]:
+        raise HTTPException(status_code=502, detail="Explanation window does not match the requested dates")
     return {
         "ticker": ticker,
         "end": resolved_end or end,
-        "input_mode": input_mode,
+        "input_mode": "log_returns",
         "key": explanation.get("key"),
         "source": explanation.get("source"),
         "elapsed_s": explanation.get("elapsed_s"),

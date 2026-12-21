@@ -1,3 +1,4 @@
+import { explanationTarget, matchesForecast } from "@/lib/forecast";
 import { series, money } from "@/constants/chartTheme";
 import { useQuery } from "@tanstack/react-query";
 import { apiService, type IntrinsicXaiResult } from "@/services/api";
@@ -148,11 +149,11 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
               parametricVaR95Line: (day.parametricVaR95Price && day.parametricVaR95Price > 0) ? day.parametricVaR95Price : day.price,
               monteCarloVaR95Line: (day.monteCarloVaR95Price && day.monteCarloVaR95Price > 0) ? day.monteCarloVaR95Price : day.price,
               deepVaR95Line: day.deepVaR95 && day.deepVaR95Price > 0 ? day.deepVaR95Price : null,
-              blnnVaR95Line: (day.blnnVaR95Price && day.blnnVaR95Price > 0) ? day.blnnVaR95Price : day.price,
+              blnnVaR95Line: day.blnnVaR95 && day.blnnVaR95Price > 0 ? day.blnnVaR95Price : null,
               parametricVaR99Line: (day.parametricVaR99Price && day.parametricVaR99Price > 0) ? day.parametricVaR99Price : day.price,
               monteCarloVaR99Line: (day.monteCarloVaR99Price && day.monteCarloVaR99Price > 0) ? day.monteCarloVaR99Price : day.price,
               deepVaR99Line: day.deepVaR99 && day.deepVaR99Price > 0 ? day.deepVaR99Price : null,
-              blnnVaR99Line: (day.blnnVaR99Price && day.blnnVaR99Price > 0) ? day.blnnVaR99Price : day.price,
+              blnnVaR99Line: day.blnnVaR99 && day.blnnVaR99Price > 0 ? day.blnnVaR99Price : null,
               // VaR percentages for tooltip
               parametricVaR95Pct: day.parametricVaR95 || 0,
               monteCarloVaR95Pct: day.monteCarloVaR95 || 0,
@@ -231,20 +232,19 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
     return money.format(value);
   };
 
+  const target = explanationTarget(varTimeSeriesData?.timeseries ?? []);
   const handleIntrinsicXai = async () => {
-    if (!safeTicker) return;
+    if (!safeTicker || !target) return;
     setIntrinsicOpen(true);
     setIntrinsicLoading(true);
     setIntrinsicError(null);
     setIntrinsicResult(null);
     try {
-      const lastDate = chartData.length
-        ? String(chartData[chartData.length - 1]?.date || "").slice(0, 10)
-        : undefined;
-      const result = await apiService.getIntrinsicXai(
-        safeTicker,
-        lastDate || undefined,
-      );
+      const result = await apiService.getIntrinsicXai(safeTicker, target.origin);
+      if (result.ticker !== safeTicker || !matchesForecast(target, result)) {
+        setIntrinsicError("The explanation does not match the displayed BCPNN forecast. Check the model version and price window.");
+        return;
+      }
       setIntrinsicResult(result);
     } catch (err) {
       setIntrinsicError(err instanceof Error && /still loading/i.test(err.message)
@@ -285,7 +285,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={!safeTicker || !bxaiReady || intrinsicLoading}
+                    disabled={!safeTicker || !bxaiReady || !target || intrinsicLoading}
                     onClick={handleIntrinsicXai}
                     className="h-9 gap-1.5 border-slate-700 bg-slate-900/80"
                   >
@@ -300,7 +300,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
               </TooltipTrigger>
               <TooltipContent className="max-w-xs">
                 <p>
-                  {bxaiReady
+                  {!target ? "No BCPNN forecast with a preceding trading day in this period." : bxaiReady
                     ? "Explain the latest BCPNN VaR forecast from inside the model: which days of the 252-day window pushed the risk up or down."
                     : "Intrinsic XAI is offline. Start the extra-brain-intrinsic service to explain BCPNN VaR forecasts."}
                 </p>
@@ -344,7 +344,7 @@ export default function AssetVaRChart({ ticker, days: initialDays = 60, onDaysCh
           <DialogHeader>
             <DialogTitle>Intrinsic VaR XAI — {safeTicker}</DialogTitle>
             <DialogDescription>
-              BCPNN-intrinsic explanation of the UC2 VaR window (not FinBERT LIME).
+              BCPNN forecast for {target?.date}, using 252 returns through {target?.origin}. VaR is shown as a loss magnitude.
             </DialogDescription>
           </DialogHeader>
           {intrinsicLoading && (

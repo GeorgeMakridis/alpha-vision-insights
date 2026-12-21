@@ -54,3 +54,7 @@ Additional service helpers include GET /health without parameters and the config
 ## Backtest review · 843685b
 
 The single-asset Backtest uses the stock and time period selected above it. GET /api/stocks/{ticker}/var-timeseries uses days and rolling_window=252. The same panel displays all four models at 95% and 99%, with tooltips, days tested, observed and expected breaches, Kupiec LR, pass/fail and average excess loss. The [desktop](docs/ui/after/asset-1440.jpg) and [phone](docs/ui/after/asset-375.jpg) captures show the previous layout. The rest of the screen and endpoint inventory above remains applicable.
+
+## UC2 production corrections · a73da46
+
+Before edits, production review covered AAPL and MSFT stock selection, 95/99% thresholds, shared dates, 14 days and one year, intrinsic XAI, LIME, sentiment and weighted portfolios. Existing [desktop](docs/ui/after/asset-1440.jpg) and [phone](docs/ui/after/asset-375.jpg) captures and the action and endpoint inventory above apply. Live issues include repeated explanations across dates, missing thresholds tracking price, inconsistent periods and missing portfolio DeepVaR metrics.

@@ -251,7 +251,7 @@ const Index = () => {
               selector={<AssetSelector value={selectedAsset} onChange={handleAssetSelect} />}
             />
             
-            <AssetVaRChart 
+            <AssetVaRChart key={selectedAsset}
               ticker={selectedAsset} 
               days={selectedDays} 
               onDaysChange={setSelectedDays}
