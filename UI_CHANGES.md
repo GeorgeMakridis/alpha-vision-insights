@@ -158,3 +158,28 @@ The loader excludes legacy blocks with at least 364 consecutive calendar targets
 - [x] Compared cached and freshly calculated stock API results for AAPL and MSFT over 60 and 252 days. Tested weighted portfolios, missing targets, duplicate dates, stale snapshots, health under load and rolling contexts. All 17 backend tests and four frontend statistics tests passed with the declared Lightning package supplied temporarily.
 - [x] Verified confidence switching, shared dates, guide and page width in isolated Chrome using the local ASGI response at both widths. AAPL at 95% had 2 breaches over 191 eligible observations, with 9.55 expected. The latest 60 trading days still had zero.
 - [ ] Production, scheduled training, data writes and unrelated live workflows were outside this local verification. No files in the data or model directories were regenerated.
+
+## UC2 explanations, sentiment and risk periods · 21 December 2026
+
+Before [stock](docs/ui/after/asset-1440.jpg) · [phone](docs/ui/after/asset-375.jpg). After [intrinsic desktop](docs/ui/after/uc2-intrinsic-1440.jpg) · [intrinsic phone](docs/ui/after/uc2-intrinsic-375.jpg) · [portfolio desktop](docs/ui/after/uc2-portfolio-1440.jpg) · [portfolio phone](docs/ui/after/uc2-portfolio-375.jpg).
+
+### Local verification
+
+- [x] Tested real KTH UC2 weights and the intrinsic adapter in process with local prices, using Python 3.9 compatible type annotations in the test harness. AAPL and MSFT windows ending 14 and 15 December yielded four distinct input digests. Both quantiles matched the saved 15 and 16 December forecasts within 0.000001 percentage points. All three PNGs rendered. The client now sends just returns and dates. The UI requests the preceding trading day, checks both quantiles and shows the target and window end separately.
+- [x] Tested the built dashboard at 1440 and 375 px against a loopback backend with startup jobs disabled. A deliberately incorrect explanation was rejected. Retry succeeded. Checked missing BCPNN chart points, 95/99% selection, shared dates, LIME dialog, draft removal, applied 50/50 AAPL and MSFT weights and both portfolio quantiles against chart responses. Period controls agreed on 10, 42 and 251 trading observations for 14, 60 and 365 calendar days. API request shapes remain unchanged. Performance metrics still use full history. The portfolio threshold is the existing weighted constituent estimate.
+- [x] Ran 22 backend tests, six frontend tests, TypeScript, lint and production build. Nine existing lint warnings remain. Browser tests supplied controlled responses for external LIME and federated scores. No production changes, training or persistent data updates.
+
+### Federated sentiment validation before rollout
+
+The local feature schema and reference training code use Negative, Neutral, Positive in that order. On 752 local AAPL, MSFT and GOOGL articles, 691 previously omitted the headline. Including it raised median active features from 35 to 46. No input had zero active features. This does not establish the cause of the positive distribution. Sentiment now uses a trailing five-trading-day mean, omits missing scores and cannot pull later news into earlier points. The native service serializes access to its shared simulator and scratch files.
+
+- [ ] The local system lacks the CUDA runtime and federated checkpoint. On a GPU test instance, confirm the served checkpoint and feature schema match training. Inspect raw results before averaging. Submit the same texts alone, in a batch and in reverse order. Compare labels, known feature counts, probabilities and signed scores. Use a labelled sample to assess model quality. Do not shift scores to force a balanced distribution.
+
+Example read-only inference request inside the test environment with UC2_SENTIMENT_URL configured:
+
+~~~sh
+curl -fsS "$UC2_SENTIMENT_URL/predict" -H 'Content-Type: application/json' \
+  -d '{"texts":["The company reported record profits and raised its outlook.","The company scheduled its annual meeting for Tuesday.","The company reported a major loss and cut its outlook."]}'
+~~~
+
+For Kubernetes, rebuild the AlphaVision frontend, backend and UC2 sentiment consumer. The BXAI resolver and the BCPNN VaR image were unchanged. Check two consecutive forecast windows after rollout. Historical forecasts may disagree if an upstream price revision changed the input. The UI withholds inconsistent explanations.

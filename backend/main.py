@@ -1780,8 +1780,8 @@ async def post_intrinsic_xai(
     """
     Intrinsic BCPNN explanation for a UC2 VaR window (optional sibling service).
 
-    Prefers 252 log returns from AlphaVision prices; falls back to bxai's
-    ticker+end catalogue when local history is too short.
+    Requires 252 local log returns. A shorter window cannot be explained
+    using the separate BXAI catalogue because it may contain different prices.
     """
     if not is_bxai_configured():
         raise HTTPException(
