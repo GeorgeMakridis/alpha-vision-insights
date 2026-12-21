@@ -77,6 +77,21 @@ class Alignment(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stats["deepVaR99"]["breachCount"], 0)
                 pd.testing.assert_frame_equal(frame, original)
 
+    async def test_portfolio_summary_matches_chart_and_handles_missing_dates(self):
+        main.deepvar_results_cache["TEST"][str(self.days[-1])[:10]] = forecast(self.days[-1], -3.)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            for weights in ({"TEST": 1.}, {"TEST": .5, "OTHER": .5}, {"TEST": .7, "OTHER": 0.}):
+                payload = {"selected_assets": list(weights), "weights": weights, "cash_weight": 1 - sum(weights.values())}
+                summary = (await client.post("/api/portfolio/metrics", json=payload)).json()
+                rows = (await client.post("/api/portfolio/var-timeseries", json=payload)).json()["timeseries"]
+                for level in ("95", "99"):
+                    key = "deepVaR" + level
+                    stats = summary["backtesting"][key]
+                    self.assertEqual(summary["metrics"][key], rows[-1][key])
+                    self.assertEqual(stats["totalDays"], sum(bool(row[key]) for row in rows))
+                    self.assertEqual(stats["breachCount"], sum(row["deepBreach" + level] for row in rows))
+                self.assertAlmostEqual(summary["metrics"]["deepVaR95"], 0 if weights.get("OTHER") else -3 * weights["TEST"])
+
     async def test_portfolio_requires_all_weighted_forecasts(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
             for weights, expected in [({"TEST": 1.}, -2.), ({"TEST": .5, "OTHER": .5}, 0.)]:

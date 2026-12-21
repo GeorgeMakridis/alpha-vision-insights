@@ -21,3 +21,11 @@ export function matchesForecast(
   return result.input_mode === "log_returns" && result.end === target.origin &&
     matches(result.summary?.var95, target.blnnVaR95) && matches(result.summary?.var99, target.blnnVaR99);
 }
+
+// VaR endpoints count observations. The period picker and sentiment use calendar days.
+export function calendarRows<T extends { date: string }>(rows: T[], days?: number) {
+  if (!days || days < 1 || !rows.length) return rows;
+  const last = Date.parse(rows[rows.length - 1].date.slice(0, 10));
+  const first = last - (days - 1) * 86400000;
+  return rows.filter(r => Date.parse(r.date.slice(0, 10)) >= first);
+}

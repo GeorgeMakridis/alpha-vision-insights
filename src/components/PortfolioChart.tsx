@@ -13,9 +13,10 @@ interface PortfolioChartProps {
   weights: Record<string, number>;
   cashWeight?: number;
   days?: number;
+  onDaysChange?: (days: number) => void;
 }
 
-export default function PortfolioChart({ selectedAssets, weights, cashWeight = 0, days: initialDays = 30 }: PortfolioChartProps) {
+export default function PortfolioChart({ selectedAssets, weights, cashWeight = 0, days: initialDays = 30, onDaysChange }: PortfolioChartProps) {
   const [selectedDays, setSelectedDays] = useState<number>(initialDays || 30);
   useEffect(() => setSelectedDays(initialDays || 30), [initialDays]);
 
@@ -70,7 +71,10 @@ export default function PortfolioChart({ selectedAssets, weights, cashWeight = 0
             <Label htmlFor="portfolio-perf-period" className="text-xs text-slate-400">
               Period
             </Label>
-            <Select value={selectedDays.toString()} onValueChange={(v) => setSelectedDays(parseInt(v))}>
+            <Select value={selectedDays.toString()} onValueChange={(v) => {
+              setSelectedDays(Number(v));
+              onDaysChange?.(Number(v));
+            }}>
               <SelectTrigger id="portfolio-perf-period" className="h-9 w-[110px] border-slate-700 bg-slate-900/80">
                 <SelectValue />
               </SelectTrigger>

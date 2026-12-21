@@ -1833,6 +1833,20 @@ async def get_intrinsic_xai_figure(key: str, name: str):
     return Response(content=png, media_type="image/png")
 
 
+def _portfolio_deepvar(weights, date_str):
+    """Weighted thresholds are available only for a complete portfolio."""
+    q95 = q99 = 0.0
+    for ticker, weight in weights.items():
+        if not weight:
+            continue
+        row = get_deepvar_for_ticker_date(ticker, date_str)
+        if not row["deepVaR95"] or not row["deepVaR99"]:
+            return 0.0, 0.0
+        q95 += weight * row["deepVaR95"]
+        q99 += weight * row["deepVaR99"]
+    return q95, q99
+
+
 @app.post("/api/portfolio/metrics")
 @_risk_worker
 def get_portfolio_metrics(request: PortfolioRequest):
@@ -1873,6 +1887,20 @@ def get_portfolio_metrics(request: PortfolioRequest):
     # Calculate backtesting statistics for portfolio
     portfolio_backtesting = calculate_backtesting_stats(portfolio_returns, portfolio_metrics)
     
+    # The synthetic portfolio identifier has no DeepVaR model of its own.
+    # Use the same complete, dated forecasts as the portfolio time series.
+    observations = [(value * 100, _portfolio_deepvar(weights, str(day)[:10]))
+                    for day, value in portfolio_returns.iloc[30:].items()]
+    for idx, level in enumerate((95, 99)):
+        key = f"deepVaR{level}"
+        portfolio_metrics[key] = observations[-1][1][idx] if observations else 0.0
+        hits = [value < pair[idx] for value, pair in observations if pair[idx]]
+        portfolio_backtesting[key] = {
+            "breachCount": int(sum(hits)), "totalDays": len(hits),
+            "expectedBreaches": round(len(hits) * (100 - level) / 100, 1),
+            "expectedPercentage": 100 - level,
+        }
+
     return {
         "metrics": portfolio_metrics,
         "backtesting": portfolio_backtesting
@@ -2081,17 +2109,7 @@ def get_portfolio_var_timeseries(request: PortfolioVaRTimeSeriesRequest):
         parametric_breach_99 = 1 if actual_return < parametric_var_99_threshold else 0
         monte_carlo_breach_99 = 1 if actual_return < monte_carlo_var_99_threshold else 0
         
-        # DeepVaR: aggregate from constituent assets (weighted sum of per-asset DeepVaR)
-        deep_var_95 = 0.0
-        deep_var_99 = 0.0
-        for tkr, w in weights.items():
-            dv = get_deepvar_for_ticker_date(tkr, date_str)
-            if w and (not dv["deepVaR95"] or not dv["deepVaR99"]):
-                # A partial portfolio is not a forecast for the selected weights.
-                deep_var_95 = deep_var_99 = 0.0
-                break
-            deep_var_95 += w * dv["deepVaR95"]
-            deep_var_99 += w * dv["deepVaR99"]
+        deep_var_95, deep_var_99 = _portfolio_deepvar(weights, date_str)
         deep_breach_95 = 1 if (deep_var_95 and actual_return < (deep_var_95 / 100)) else 0
         deep_breach_99 = 1 if (deep_var_99 and actual_return < (deep_var_99 / 100)) else 0
         # BLNNVaR: not implemented yet

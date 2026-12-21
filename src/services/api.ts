@@ -1,3 +1,4 @@
+import { calendarRows } from "@/lib/forecast";
 // API service layer for AlphaVision backend
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001';
 
@@ -254,6 +255,7 @@ class ApiService {
     timeseries: Array<{
       date: string;
       price: number;
+      actualReturn: number;
       parametricVaR95: number;
       monteCarloVaR95: number;
       parametricVaR99: number;
@@ -281,7 +283,8 @@ class ApiService {
       params.append('rolling_window', rollingWindow.toString());
     }
     const queryString = params.toString();
-    return this.request(`/api/stocks/${ticker}/var-timeseries${queryString ? `?${queryString}` : ''}`);
+    const result = await this.request<VaRTimeSeriesResponse>(`/api/stocks/${ticker}/var-timeseries${queryString ? `?${queryString}` : ''}`);
+    return { ...result, timeseries: calendarRows(result.timeseries, days) };
   }
 
   /** Intrinsic BCPNN VaR-window explanation (optional bxai-backend). */
@@ -346,7 +349,7 @@ class ApiService {
     rollingWindow?: number,
     cashWeight: number = 0
   ): Promise<VaRTimeSeriesResponse> {
-    return this.request('/api/portfolio/var-timeseries', {
+    const result = await this.request<VaRTimeSeriesResponse>('/api/portfolio/var-timeseries', {
       method: 'POST',
       body: JSON.stringify({
         selected_assets: selectedAssets,
@@ -356,6 +359,7 @@ class ApiService {
         cash_weight: cashWeight,
       })
     });
+    return { ...result, timeseries: calendarRows(result.timeseries, days) };
   }
 
   // Get market summary

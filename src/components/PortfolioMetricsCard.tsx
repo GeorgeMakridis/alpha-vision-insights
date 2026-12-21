@@ -1,9 +1,10 @@
+import { backtest } from "@/lib/backtest";
 import { EmptyState } from "@/components/layout/Section";
 
 import { CardGradient } from "@/components/ui/card-gradient";
 import { useQuery } from "@tanstack/react-query";
 import { apiService } from "@/services/api";
-import { AlertTriangle, BarChart, TrendingUp, Activity, ShieldAlert, Info, CircleAlert } from "lucide-react";
+import { AlertTriangle, BarChart, TrendingUp, Activity, Info } from "lucide-react";
 import { HoverCard, HoverCardTrigger, HoverCardContent } from "@/components/ui/hover-card";
 import { Tooltip, TooltipProvider, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 
@@ -17,17 +18,26 @@ interface PortfolioMetricsCardProps {
   selectedAssets: string[];
   weights: Record<string, number>;
   cashWeight?: number;
+  days?: number;
 }
 
 export default function PortfolioMetricsCard({
   selectedAssets,
   weights,
   cashWeight = 0,
+  days = 60,
 }: PortfolioMetricsCardProps) {
   // Fetch portfolio metrics from API
   const { refetch, data: portfolioData, isLoading, error } = useQuery({
     queryKey: ['portfolio-metrics', selectedAssets, weights, cashWeight],
     queryFn: () => apiService.getPortfolioMetrics(selectedAssets, weights, cashWeight),
+    enabled: selectedAssets.length > 0 && Object.keys(weights).length > 0,
+  });
+
+  // Share the chart query so Monte Carlo samples and the selected dates agree.
+  const risk = useQuery({
+    queryKey: ["portfolio-var-timeseries", selectedAssets, weights, cashWeight, days, 252],
+    queryFn: () => apiService.getPortfolioVarTimeSeries(selectedAssets, weights, days, 252, cashWeight),
     enabled: selectedAssets.length > 0 && Object.keys(weights).length > 0,
   });
 
@@ -66,25 +76,17 @@ export default function PortfolioMetricsCard({
 
   const metrics = portfolioData.metrics;
   
-  // Get real backtesting statistics from API
-  const backtesting = portfolioData.backtesting || {};
-  
+  const rows = risk.data?.timeseries ?? [];
+  const latest = rows[rows.length - 1];
+  const models = [
+    ["parametric", "Parametric", "Normal distribution fitted to historical returns."],
+    ["monteCarlo", "Monte Carlo", "Simulated portfolio returns."],
+    ["deep", "DeepVaR", "Weighted constituent thresholds. Every holding with a nonzero weight needs a forecast."],
+  ] as const;
+
   // Determine classes based on value
   const getColorClass = (value: number) => {
     return value >= 0 ? 'text-dashboard-positive' : 'text-dashboard-negative';
-  };
-  
-  // Get VaR rating description
-  const getVaRRating = (breaches: number, confidence: '95' | '99') => {
-    if (confidence === '95') {
-      if (breaches <= 3) return 'Good: Breaches within expected range';
-      if (breaches <= 7) return 'Average: Slightly more breaches than expected';
-      return 'Poor: Significantly more breaches than expected';
-    } else { // 99%
-      if (breaches <= 1) return 'Good: Breaches within expected range';
-      if (breaches <= 3) return 'Average: Slightly more breaches than expected';
-      return 'Poor: Significantly more breaches than expected';
-    }
   };
   
   return (
@@ -98,13 +100,13 @@ export default function PortfolioMetricsCard({
               <Info className="h-4 w-4 text-muted-foreground cursor-help" />
             </TooltipTrigger>
             <TooltipContent className="max-w-xs">
-              <p>Portfolio metrics are calculated as weighted averages of individual asset metrics based on portfolio allocation.</p>
+              <p>Performance uses the full portfolio return history. VaR and breaches use the dates selected on the chart.</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
       </div>
       
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-6">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-x-6 gap-y-6">
         {/* Portfolio Performance */}
         <div className="col-span-1">
           <h4 className="text-sm font-medium mb-3 flex items-center gap-2">
@@ -240,297 +242,44 @@ export default function PortfolioMetricsCard({
             </TooltipProvider>
           </h4>
           
-          <div className="grid grid-cols-2 gap-4">
-            {/* 95% Confidence */}
-            <div className="col-span-1">
-              <div className="bg-slate-800/50 rounded-lg p-3 h-full">
-                <h5 className="text-xs font-medium text-muted-foreground mb-2 flex items-center gap-1">
-                  95% Confidence
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Info className="h-3 w-3 text-muted-foreground cursor-help" />
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        <p className="text-xs">Expected to be exceeded 5% of the time (about 1 day per month)</p>
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
-                </h5>
-                
-                <div className="space-y-2">
-                  <HoverCard>
-                    <HoverCardTrigger className="w-full">
-                      <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
-                        <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">Parametric</p>
-                          <div className="flex items-center">
-                            <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
-                            <span className="text-xs font-medium text-red-400">{backtesting.parametricVaR95?.breachCount || 0}</span>
-                          </div>
-                        </div>
-                        <p className="text-sm font-semibold text-dashboard-negative">
-                          {formatVaR(metrics.parametricVaR95)}
-                        </p>
-                      </div>
-                    </HoverCardTrigger>
-                    <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">Parametric VaR (95%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">Value at Risk using normal distribution assumption at 95% confidence level.</p>
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Breaches:</span>
-                          <span className="font-medium text-red-400">{backtesting.parametricVaR95?.breachCount || 0} of {backtesting.parametricVaR95?.totalDays || 0} days</span>
-                        </div>
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Rating:</span>
-                          <span className="font-medium">{getVaRRating(backtesting.parametricVaR95?.breachCount || 0, '95')}</span>
-                        </div>
-                      </div>
-                    </HoverCardContent>
-                  </HoverCard>
-                  
-                  <HoverCard>
-                    <HoverCardTrigger className="w-full">
-                      <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
-                        <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">Monte Carlo</p>
-                          <div className="flex items-center">
-                            <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
-                            <span className="text-xs font-medium text-red-400">{backtesting.monteCarloVaR95?.breachCount || 0}</span>
-                          </div>
-                        </div>
-                        <p className="text-sm font-semibold text-dashboard-negative">
-                          {formatVaR(metrics.monteCarloVaR95)}
-                        </p>
-                      </div>
-                    </HoverCardTrigger>
-                    <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">Monte Carlo VaR (95%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">Value at Risk using Monte Carlo simulation at 95% confidence level.</p>
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Breaches:</span>
-                          <span className="font-medium text-red-400">{backtesting.monteCarloVaR95?.breachCount || 0} of {backtesting.monteCarloVaR95?.totalDays || 0} days</span>
-                        </div>
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Rating:</span>
-                          <span className="font-medium">{getVaRRating(backtesting.monteCarloVaR95?.breachCount || 0, '95')}</span>
-                        </div>
-                      </div>
-                    </HoverCardContent>
-                  </HoverCard>
-                  
-                  <HoverCard>
-                    <HoverCardTrigger className="w-full">
-                      <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
-                        <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">DeepVaR</p>
-                          <div className="flex items-center">
-                            <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
-                            <span className="text-xs font-medium text-red-400">{backtesting.deepVaR95?.breachCount || 0}</span>
-                          </div>
-                        </div>
-                        <p className="text-sm font-semibold text-dashboard-negative">
-                          {formatVaR(metrics.deepVaR95)}
-                        </p>
-                      </div>
-                    </HoverCardTrigger>
-                    <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">Deep VaR (95%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">Value at Risk using deep learning model at 95% confidence level.</p>
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Breaches:</span>
-                          <span className="font-medium text-red-400">{backtesting.deepVaR95?.breachCount || 0} of {backtesting.deepVaR95?.totalDays || 0} days</span>
-                        </div>
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Rating:</span>
-                          <span className="font-medium">{getVaRRating(backtesting.deepVaR95?.breachCount || 0, '95')}</span>
-                        </div>
-                      </div>
-                    </HoverCardContent>
-                  </HoverCard>
-                  
-                  <HoverCard>
-                    <HoverCardTrigger className="w-full">
-                      <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
-                        <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">BCPNN VaR</p>
-                          <div className="flex items-center">
-                            <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
-                            <span className="text-xs font-medium text-red-400">{backtesting.blnnVaR95?.breachCount || 0}</span>
-                          </div>
-                        </div>
-                        <p className="text-sm font-semibold text-dashboard-negative">
-                          {formatVaR(metrics.blnnVaR95)}
-                        </p>
-                      </div>
-                    </HoverCardTrigger>
-                    <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">BCPNN VaR (95%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">BCPNN VaR from the EXTRA-BRAIN UC2 brain-like model at 95% confidence. The model is trained on single stocks, so it is not computed for portfolios.</p>
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Breaches:</span>
-                          <span className="font-medium text-red-400">{backtesting.blnnVaR95?.breachCount || 0} of {backtesting.blnnVaR95?.totalDays || 0} days</span>
-                        </div>
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Rating:</span>
-                          <span className="font-medium">{getVaRRating(backtesting.blnnVaR95?.breachCount || 0, '95')}</span>
-                        </div>
-                      </div>
-                    </HoverCardContent>
-                  </HoverCard>
+          {risk.isLoading ? <p role="status">Loading portfolio forecasts…</p> :
+            risk.error ? <EmptyState tone="error" title="Forecasts could not be loaded" retry={risk.refetch} /> :
+            !latest ? <EmptyState title="No forecasts in this period" /> : (
+              <>
+                <p className="mb-2 text-xs text-slate-400">{rows[0].date} – {latest.date} · {rows.length} trading days</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {([95, 99] as const).map(level => (
+                    <div className="min-w-0 rounded-lg bg-slate-800/50 p-2" key={level}>
+                      <h5 className="text-xs font-medium text-slate-300">{level}% VaR</h5>
+                      {models.map(([model, label, description]) => {
+                        const stats = backtest(rows, model, level);
+                        const value = latest[`${model}VaR${level}`];
+                        return (
+                          <HoverCard key={model}>
+                            <HoverCardTrigger asChild>
+                              <button type="button" className="block w-full rounded py-2 text-left text-xs hover:bg-slate-700/50">
+                                <span className="block text-slate-300">{label}</span>
+                                <strong className="block text-sm">{value ? formatVaR(value) : "Unavailable"}</strong>
+                                {stats && <span className="text-slate-300">{stats.hits} breaches in {stats.n} days</span>}
+                              </button>
+                            </HoverCardTrigger>
+                            <HoverCardContent className="w-64 space-y-2 text-xs">
+                              <p>{description}</p>
+                              {stats ? <p>Expected {stats.expected.toFixed(2)} breaches.
+                                {" "}Kupiec coverage · {stats.kupiec.status} (p {stats.kupiec.pValue.toFixed(3)}).
+                                {stats.expected < 5 && " Small sample, interpret with caution."}</p> :
+                                <p>No usable forecasts in the selected period.</p>}
+                            </HoverCardContent>
+                          </HoverCard>
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
-              </div>
-            </div>
-            
-            {/* 99% Confidence */}
-            <div className="col-span-1">
-              <div className="bg-slate-800/50 rounded-lg p-3 h-full">
-                <h5 className="text-xs font-medium text-muted-foreground mb-2 flex items-center gap-1">
-                  99% Confidence
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Info className="h-3 w-3 text-muted-foreground cursor-help" />
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        <p className="text-xs">Expected to be exceeded 1% of the time (about 2.5 days per year)</p>
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
-                </h5>
-                
-                <div className="space-y-2">
-                  <HoverCard>
-                    <HoverCardTrigger className="w-full">
-                      <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
-                        <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">Parametric</p>
-                          <div className="flex items-center">
-                            <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
-                            <span className="text-xs font-medium text-red-400">{backtesting.parametricVaR99?.breachCount || 0}</span>
-                          </div>
-                        </div>
-                        <p className="text-sm font-semibold text-dashboard-negative">
-                          {formatVaR(metrics.parametricVaR99)}
-                        </p>
-                      </div>
-                    </HoverCardTrigger>
-                    <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">Parametric VaR (99%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">Value at Risk using normal distribution assumption at 99% confidence level.</p>
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Breaches:</span>
-                          <span className="font-medium text-red-400">{backtesting.parametricVaR99?.breachCount || 0} of {backtesting.parametricVaR99?.totalDays || 0} days</span>
-                        </div>
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Rating:</span>
-                          <span className="font-medium">{getVaRRating(backtesting.parametricVaR99?.breachCount || 0, '99')}</span>
-                        </div>
-                      </div>
-                    </HoverCardContent>
-                  </HoverCard>
-                  
-                  <HoverCard>
-                    <HoverCardTrigger className="w-full">
-                      <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
-                        <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">Monte Carlo</p>
-                          <div className="flex items-center">
-                            <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
-                            <span className="text-xs font-medium text-red-400">{backtesting.monteCarloVaR99?.breachCount || 0}</span>
-                          </div>
-                        </div>
-                        <p className="text-sm font-semibold text-dashboard-negative">
-                          {formatVaR(metrics.monteCarloVaR99)}
-                        </p>
-                      </div>
-                    </HoverCardTrigger>
-                    <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">Monte Carlo VaR (99%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">Value at Risk using Monte Carlo simulation at 99% confidence level.</p>
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Breaches:</span>
-                          <span className="font-medium text-red-400">{backtesting.monteCarloVaR99?.breachCount || 0} of {backtesting.monteCarloVaR99?.totalDays || 0} days</span>
-                        </div>
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Rating:</span>
-                          <span className="font-medium">{getVaRRating(backtesting.monteCarloVaR99?.breachCount || 0, '99')}</span>
-                        </div>
-                      </div>
-                    </HoverCardContent>
-                  </HoverCard>
-                  
-                  <HoverCard>
-                    <HoverCardTrigger className="w-full">
-                      <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
-                        <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">DeepVaR</p>
-                          <div className="flex items-center">
-                            <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
-                            <span className="text-xs font-medium text-red-400">{backtesting.deepVaR99?.breachCount || 0}</span>
-                          </div>
-                        </div>
-                        <p className="text-sm font-semibold text-dashboard-negative">
-                          {formatVaR(metrics.deepVaR99)}
-                        </p>
-                      </div>
-                    </HoverCardTrigger>
-                    <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">Deep VaR (99%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">Value at Risk using deep learning model at 99% confidence level.</p>
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Breaches:</span>
-                          <span className="font-medium text-red-400">{backtesting.deepVaR99?.breachCount || 0} of {backtesting.deepVaR99?.totalDays || 0} days</span>
-                        </div>
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Rating:</span>
-                          <span className="font-medium">{getVaRRating(backtesting.deepVaR99?.breachCount || 0, '99')}</span>
-                        </div>
-                      </div>
-                    </HoverCardContent>
-                  </HoverCard>
-                  
-                  <HoverCard>
-                    <HoverCardTrigger className="w-full">
-                      <div className="p-2 rounded-md hover:bg-slate-700/30 transition-colors">
-                        <div className="flex justify-between items-center">
-                          <p className="text-xs text-muted-foreground">BCPNN VaR</p>
-                          <div className="flex items-center">
-                            <CircleAlert className="h-3 w-3 text-dashboard-negative mr-1" />
-                            <span className="text-xs font-medium text-red-400">{backtesting.blnnVaR99?.breachCount || 0}</span>
-                          </div>
-                        </div>
-                        <p className="text-sm font-semibold text-dashboard-negative">
-                          {formatVaR(metrics.blnnVaR99)}
-                        </p>
-                      </div>
-                    </HoverCardTrigger>
-                    <HoverCardContent className="w-80">
-                      <h4 className="text-sm font-medium mb-2">BCPNN VaR (99%)</h4>
-                      <p className="text-xs text-muted-foreground mb-3">BCPNN VaR from the EXTRA-BRAIN UC2 brain-like model at 99% confidence. The model is trained on single stocks, so it is not computed for portfolios.</p>
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Breaches:</span>
-                          <span className="font-medium text-red-400">{backtesting.blnnVaR99?.breachCount || 0} of {backtesting.blnnVaR99?.totalDays || 0} days</span>
-                        </div>
-                        <div className="flex justify-between items-center text-xs">
-                          <span>Rating:</span>
-                          <span className="font-medium">{getVaRRating(backtesting.blnnVaR99?.breachCount || 0, '99')}</span>
-                        </div>
-                      </div>
-                    </HoverCardContent>
-                  </HoverCard>
-                </div>
-              </div>
-            </div>
-          </div>
+                {!latest.deepVaR95 && <p className="mt-2 text-xs text-amber-200">DeepVaR requires a forecast for each holding on the same day.</p>}
+                <p className="mt-2 text-xs text-slate-400">BCPNN VaR is available for individual stocks only.</p>
+              </>
+            )}
         </div>
       </div>
     </CardGradient>

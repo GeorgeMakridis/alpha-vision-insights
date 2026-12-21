@@ -192,6 +192,8 @@ const Index = () => {
     includeCash !== appliedIncludeCash ||
     (appliedIncludeCash && Math.abs(cashWeight - draftCashWeight) > 1e-4);
 
+  // Risk requests must use one applied snapshot while holdings are being edited.
+  const appliedAssets = Object.keys(portfolioWeights);
   const pieWeights = hasPendingChanges ? tempWeights : portfolioWeights;
   const pieCashWeight = hasPendingChanges ? draftCashWeight : cashWeight;
   const pieIncludeCash = hasPendingChanges ? includeCash : appliedIncludeCash;
@@ -262,7 +264,7 @@ const Index = () => {
               days={selectedDays}
             />
             
-            <AssetChart ticker={selectedAsset} days={selectedDays} />
+            <AssetChart ticker={selectedAsset} days={selectedDays} onDaysChange={setSelectedDays} />
             
             <AssetNewsHeadlines ticker={selectedAsset} days={selectedDays} />
           </TabsContent>
@@ -287,7 +289,8 @@ const Index = () => {
               
               <div className="lg:col-span-2 space-y-6">
                 <PortfolioMetricsCard
-                  selectedAssets={selectedPortfolioAssets}
+                  days={portfolioDays}
+                  selectedAssets={appliedAssets}
                   weights={portfolioWeights}
                   cashWeight={cashWeight}
                 />
@@ -303,7 +306,7 @@ const Index = () => {
             </div>
             
             <PortfolioVaRChart
-              selectedAssets={selectedPortfolioAssets}
+              selectedAssets={appliedAssets}
               weights={portfolioWeights}
               cashWeight={cashWeight}
               days={portfolioDays}
@@ -311,7 +314,8 @@ const Index = () => {
             />
             
             <PortfolioChart
-              selectedAssets={selectedPortfolioAssets}
+              onDaysChange={setPortfolioDays}
+              selectedAssets={appliedAssets}
               weights={portfolioWeights}
               cashWeight={cashWeight}
               days={portfolioDays}
@@ -324,7 +328,7 @@ const Index = () => {
 
       <RiskChatbot
         selectedAsset={selectedAsset}
-        portfolioAssets={selectedPortfolioAssets}
+        portfolioAssets={appliedAssets}
         portfolioWeights={portfolioWeights}
         cashWeight={cashWeight}
       />

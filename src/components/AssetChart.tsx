@@ -13,9 +13,10 @@ import { series as COLORS } from "@/constants/chartTheme";
 interface AssetChartProps {
   ticker: string;
   days?: number;
+  onDaysChange?: (days: number) => void;
 }
 
-export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChartProps) {
+export default function AssetChart({ ticker, days: initialDays = 30, onDaysChange }: AssetChartProps) {
   const safeTicker = ticker || "";
   const [selectedDays, setSelectedDays] = useState<number>(initialDays || 30);
   useEffect(() => setSelectedDays(initialDays || 30), [initialDays]);
@@ -78,7 +79,10 @@ export default function AssetChart({ ticker, days: initialDays = 30 }: AssetChar
             <Label htmlFor="period-select-sentiment" className="text-xs text-slate-400">
               Period
             </Label>
-            <Select value={selectedDays.toString()} onValueChange={(v) => setSelectedDays(parseInt(v))}>
+            <Select value={selectedDays.toString()} onValueChange={(v) => {
+              setSelectedDays(Number(v));
+              onDaysChange?.(Number(v));
+            }}>
               <SelectTrigger id="period-select-sentiment" className="h-9 w-[110px] border-slate-700 bg-slate-900/80">
                 <SelectValue />
               </SelectTrigger>
