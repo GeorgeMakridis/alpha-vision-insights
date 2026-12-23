@@ -72,3 +72,53 @@ class SentimentTests(unittest.IsolatedAsyncioTestCase):
         rows = [dict(date="2026-12-01", sentiment=0, volume=0),
                 dict(date="2026-12-02", sentiment=-.7, volume=1)]
         self.assertEqual(main._trailing_sentiment(rows, "2026-12-01")[1]["sentiment"], -.7)
+
+
+class ControlTests(unittest.IsolatedAsyncioTestCase):
+    async def probe(self, score):
+        http = Mock()
+        http.get = AsyncMock(return_value=Mock())
+        http.get.return_value.json.return_value = {"available": True, "model_dir": "a"}
+        async def predict(url, json):
+            rows = []
+            for t in json["texts"]:
+                s = score(client._CONTROLS.index(t), len(json["texts"]))
+                rows.append(dict(text=t, known_features=7, score=s, probabilities={
+                    "Positive":(.9+s)/2, "Negative":(.9-s)/2, "Neutral":.1}))
+            result = Mock()
+            result.json.return_value = {"results": rows, "model_dir": "a"}
+            return result
+        http.post = predict
+        return (await client._probe(http))["status"]
+
+    async def test_polarity_and_batch_checks(self):
+        self.assertEqual(await self.probe(lambda i,n: .45),"polarity_failed")
+        self.assertEqual(await self.probe(lambda i,n: -.6 if i<2 else .5),"ok")
+        self.assertEqual(await self.probe(lambda i,n: -.6 if n==1 and i<2 else .5),"batch_sensitive")
+        self.assertEqual(await self.probe(lambda i,n: float("nan")),"invalid_output")
+
+    async def test_bad_checkpoint_is_withheld_and_cached_scores_expire(self):
+        with patch.multiple(client, UC2_SENTIMENT_URL="http://local", UC2_SENTIMENT_ENABLED=True,
+                            _check_until=0, _check={}, _score_cache={"old":.44}, _generation=1,
+                            _probe=AsyncMock(return_value={"status":"polarity_failed"})):
+            self.assertFalse(await client.uc2_sentiment_available())
+            self.assertFalse(await client.uc2_sentiment_available())
+            client._probe.assert_awaited_once()
+            self.assertEqual(client._score_cache,{})
+
+    async def test_dashboard_keeps_finbert_when_controls_fail(self):
+        dates = pd.bdate_range("2026-12-01", periods=2)
+        prices = pd.DataFrame({"TEST":[100,101]},index=dates)
+        news = {"2026-12-02":{"TEST.US":[{"title":"Loss","sentiment":-.9}]}}
+        with patch.multiple(client, UC2_SENTIMENT_URL="http://local", UC2_SENTIMENT_ENABLED=True,
+                            _check_until=0, _check={}, _score_cache={}, _generation=1,
+                            _probe=AsyncMock(return_value={"status":"polarity_failed"})), \
+                patch.multiple(main, price_data=prices, news_data=news, mean_scores_for_article_groups=AsyncMock(),
+                               is_bxai_configured=lambda:False):
+            meta = await main.get_data_meta()
+            self.assertFalse(meta["uc2_sentiment_available"])
+            self.assertEqual(meta["uc2_sentiment_check"]["status"],"polarity_failed")
+            rows = (await main.get_stock_price_history("TEST", 14))["priceHistory"]
+            self.assertEqual(rows[-1]["sentiment"],-.9)
+            self.assertIsNone(rows[-1].get("sentimentFl"))
+            main.mean_scores_for_article_groups.assert_not_awaited()

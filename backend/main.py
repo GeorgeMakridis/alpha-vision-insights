@@ -22,6 +22,9 @@ import threading
 import httpx
 
 import var_cache
+from market_sessions import latest_close
+import subprocess
+import sys
 from article_ids import article_storage_id, find_article_in_news_data
 from xai_client import (
     XAIClientError,
@@ -33,6 +36,7 @@ from uc2_sentiment_client import (
     is_uc2_sentiment_configured,
     mean_scores_for_article_groups,
     uc2_sentiment_available,
+    sentiment_check,
 )
 from bxai_client import (
     WINDOW_LEN as BXAI_WINDOW_LEN,
@@ -1289,7 +1293,10 @@ async def get_data_meta():
     if price_data is None:
         raise HTTPException(status_code=503, detail=DATA_LOADING_DETAIL)
     meta = _build_data_meta()
-    if is_uc2_sentiment_configured() and await uc2_sentiment_available():
+    meta["expected_close"] = latest_close().isoformat()
+    meta["prices_behind"] = _prices_behind()
+    meta["uc2_sentiment_check"] = await sentiment_check()
+    if meta["uc2_sentiment_check"]["status"] == "ok":
         meta["uc2_sentiment_available"] = True
         if "uc2_bcpnn_sentiment" not in meta["engines"]:
             meta["engines"].append("uc2_bcpnn_sentiment")
@@ -2528,36 +2535,22 @@ async def trigger_data_update(
     days: int = Query(10, description="Days to backfill")
 ):
     """
-    Trigger a data update from Finnhub. Requires FINNHUB_API_KEY.
+    Update prices and/or news. Only news requires FINNHUB_API_KEY.
     After update, reloads data into memory and invalidates VaR cache.
     """
     global _update_running
 
-    if not FINNHUB_API_KEY:
-        raise HTTPException(status_code=503, detail="FINNHUB_API_KEY not set. Get a free key at https://finnhub.io")
+    if news and not FINNHUB_API_KEY:
+        raise HTTPException(status_code=503, detail="FINNHUB_API_KEY is required for news")
 
     if _update_running:
         raise HTTPException(status_code=409, detail="Update already in progress")
 
     _update_running = True
     try:
-        from data_updater import run_update as _run_update
-        import concurrent.futures
-
-        loop = asyncio.get_running_loop()
-        with concurrent.futures.ThreadPoolExecutor() as pool:
-            success = await loop.run_in_executor(
-                pool,
-                lambda: _run_update(FINNHUB_API_KEY, prices=prices, news=news, days=days)
-            )
-
+        success = await _refresh_data(prices, news, days)
         if not success:
-            raise HTTPException(status_code=500, detail="Data update failed — check backend logs")
-
-        # Reload data into memory (off the event loop)
-        await asyncio.to_thread(load_data)
-
-        asyncio.create_task(precalculate_var_timeseries_async())
+            raise HTTPException(status_code=500, detail="Update incomplete. Check data status and backend logs.")
 
         return {
             "status": "success",
@@ -2618,7 +2611,9 @@ async def data_status():
         "news": None,
         "deepvar": None,
         "finnhub_configured": bool(FINNHUB_API_KEY),
-        "update_running": _update_running
+        "update_running": _update_running,
+        "scheduler_enabled": _scheduler_task is not None and not _scheduler_task.done(),
+        "forecasts_behind_prices": _forecasts_behind()
     }
 
     if price_data is not None:
@@ -2627,6 +2622,8 @@ async def data_status():
             "oldest_date": price_data.index[0].strftime("%Y-%m-%d"),
             "total_days": len(price_data),
             "total_tickers": len(price_data.columns),
+            "expected_close": latest_close().isoformat(),
+            "behind_market": price_data.index[-1].date() < latest_close(),
             "days_stale": (datetime.now() - price_data.index[-1]).days
         }
 
@@ -2683,53 +2680,88 @@ async def data_status():
 
 
 # ── Optional daily scheduler ─────────────────────────────────────
-# Set DATA_AUTO_UPDATE=true and FINNHUB_API_KEY to enable
+# DATA_AUTO_UPDATE enables prices. News also needs FINNHUB_API_KEY.
 
 _scheduler_task = None
 
-async def _daily_update_loop():
-    """Background task: runs data update daily at configured hour."""
-    update_hour = int(os.getenv("DATA_UPDATE_HOUR", "6"))
-
-    while True:
-        now = datetime.now()
-        next_run = now.replace(hour=update_hour, minute=0, second=0, microsecond=0)
-        if now >= next_run:
-            next_run += timedelta(days=1)
-
-        wait_secs = (next_run - now).total_seconds()
-        print(f"📅 Next auto-update: {next_run.strftime('%Y-%m-%d %H:%M')} ({wait_secs/3600:.1f}h)")
-        await asyncio.sleep(wait_secs)
-
-        print(f"🔄 Starting scheduled data update...")
+def _refresh_forecasts():
+    """Catch up saved models, never fall back to training during an API request."""
+    root = Path(__file__).parent
+    results = root / "data" / "deepvar_results"
+    jobs = []
+    if (results / "deepar_model").is_dir() and (results / "deepvar_dashboard.csv").is_file():
+        jobs.append(["compute_deepvar.py", "--incremental"])
+    if os.getenv("BCPNN_VAR_API_URL", "").strip():
+        jobs.append(["compute_bcpnn_var.py"])
+    ok = True
+    for script, *args in jobs:
         try:
-            from data_updater import run_update as _run_update
-            import concurrent.futures
+            subprocess.run([sys.executable, str(root / script), *args], check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"Forecast update failed for {script}: {exc}")
+            ok = False
+    return ok
 
-            loop = asyncio.get_running_loop()
-            with concurrent.futures.ThreadPoolExecutor() as pool:
-                await loop.run_in_executor(
-                    pool,
-                    lambda: _run_update(FINNHUB_API_KEY, prices=True, news=True, days=10)
-                )
 
-            # BCPNN VaR for the new trading day(s); quick once the backfill exists.
-            if os.getenv("BCPNN_VAR_API_URL", "").strip():
-                import subprocess
-                import sys as _sys
-                await loop.run_in_executor(
-                    None,
-                    lambda: subprocess.run(
-                        [_sys.executable, str(Path(__file__).parent / "compute_bcpnn_var.py")],
-                        check=False,
-                    ),
-                )
+async def _refresh_data(prices, news, days):
+    from data_updater import run_update
 
-            await asyncio.to_thread(load_data)
-            asyncio.create_task(precalculate_var_timeseries_async())
-            print("✅ Scheduled update complete, data reloaded")
-        except Exception as e:
-            print(f"❌ Scheduled update failed: {e}")
+    ok = await asyncio.to_thread(run_update, FINNHUB_API_KEY, prices=prices,
+                                 news=news, days=days, market_caps=news)
+    # A failed news request must not strand successfully downloaded prices.
+    if prices and (_prices_behind() or _forecasts_behind()):
+        ok = await asyncio.to_thread(_refresh_forecasts) and ok
+    await asyncio.to_thread(load_data)
+    asyncio.create_task(precalculate_var_timeseries_async())
+    return ok and not (prices and (_prices_behind() or _forecasts_behind()))
+
+
+def _prices_behind():
+    return price_data is None or price_data.empty or price_data.index[-1].date() < latest_close()
+
+
+def _forecasts_behind():
+    if price_data is None or price_data.empty:
+        return False
+    target = price_data.index[-1].date().isoformat()
+    caches = [deepvar_results_cache]
+    if os.getenv("BCPNN_VAR_API_URL", "").strip():
+        if not bcpnn_var_results_cache:
+            return True
+        caches.append(bcpnn_var_results_cache)
+    return any(cache and not any(target in days for days in cache.values()) for cache in caches)
+
+
+async def _daily_update_loop():
+    """Keep the news schedule and retry missing closes without repeating FinBERT."""
+    global _update_running
+    update_hour = int(os.getenv("DATA_UPDATE_HOUR", "6"))
+    now = datetime.now(timezone.utc)
+    daily = now.replace(hour=update_hour, minute=0, second=0, microsecond=0)
+    if daily <= now:
+        daily += timedelta(days=1)
+    while True:
+        # Hourly catch-up also covers restarts after the configured daily run.
+        now = datetime.now(timezone.utc)
+        await asyncio.sleep(min(3600, max(0, (daily - now).total_seconds())))
+        try:
+            now = datetime.now(timezone.utc)
+            scheduled = now >= daily
+            if _update_running:
+                await asyncio.sleep(60)
+                continue
+            if not scheduled and not (_prices_behind() or _forecasts_behind()):
+                continue
+            if scheduled:
+                daily = now.replace(hour=update_hour, minute=0, second=0, microsecond=0) + timedelta(days=1)
+            _update_running = True
+            try:
+                ok = await _refresh_data(True, scheduled and bool(FINNHUB_API_KEY), 10)
+                print("Scheduled update complete" if ok else "Scheduled update incomplete")
+            finally:
+                _update_running = False
+        except Exception as exc:
+            print(f"Scheduled update failed: {exc}")
 
 
 @app.on_event("startup")
@@ -2737,13 +2769,11 @@ async def start_scheduler():
     """Start the daily auto-update scheduler if enabled."""
     global _scheduler_task
     auto = os.getenv("DATA_AUTO_UPDATE", "").lower() in ("true", "1", "yes")
-    if auto and FINNHUB_API_KEY:
+    if auto:
         _scheduler_task = asyncio.create_task(_daily_update_loop())
-        print("📅 Daily auto-update ENABLED (Finnhub + FinBERT)")
-    elif auto and not FINNHUB_API_KEY:
-        print("⚠️  DATA_AUTO_UPDATE=true but FINNHUB_API_KEY not set — scheduler disabled")
+        print(f"Daily auto-update enabled. News enabled: {bool(FINNHUB_API_KEY)}")
     else:
-        print("ℹ️  Auto-update disabled. Set DATA_AUTO_UPDATE=true and FINNHUB_API_KEY to enable.")
+        print("ℹ️  Auto-update disabled. Set DATA_AUTO_UPDATE=true to enable.")
 
 
 if __name__ == "__main__":

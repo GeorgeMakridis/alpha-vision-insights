@@ -13,6 +13,8 @@ interface ServiceItem {
 }
 
 function services(meta: DataMeta): ServiceItem[] {
+  const check = meta.uc2_sentiment_check?.status;
+  const withheld = !!check && !["ok", "offline", "disabled"].includes(check);
   return [
     {
       name: "FinBERT sentiment",
@@ -21,9 +23,9 @@ function services(meta: DataMeta): ServiceItem[] {
       asOf: meta.news_as_of,
     },
     {
-      name: "FL-BCPNN sentiment",
+      name: withheld ? "FL-BCPNN under review" : "FL-BCPNN sentiment",
       status: meta.uc2_sentiment_available ? "online" : "offline",
-      detail: meta.uc2_sentiment_available
+      detail: withheld ? "Federated scores failed the model check. Only FinBERT is shown." : meta.uc2_sentiment_available
         ? "Federated BCPNN sentiment (EXTRA-BRAIN UC2) adds a second line to the sentiment chart."
         : meta.uc2_sentiment_configured
           ? "Configured but not reachable. The federated model needs its GPU service running."
@@ -105,6 +107,9 @@ export default function ModelStatusBar() {
               </TooltipContent>
             </Tooltip>
           ))}
+          {meta.prices_behind && (
+            <span className="text-amber-300">Prices through {meta.prices_as_of} · Awaiting {meta.expected_close} close</span>
+          )}
           <span className="ml-auto hidden text-slate-500 md:inline">
             Prices {meta.prices_as_of ?? "—"} · News {meta.news_as_of ?? "—"}
           </span>

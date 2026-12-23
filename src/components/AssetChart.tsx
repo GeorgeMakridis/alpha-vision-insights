@@ -43,7 +43,9 @@ export default function AssetChart({ ticker, days: initialDays = 30, onDaysChang
   );
 
   const flOnline = Boolean(meta?.uc2_sentiment_available);
-  const hasFlLine = chartData.some((d) => d.sentimentFl != null && !Number.isNaN(Number(d.sentimentFl)));
+  const check = meta?.uc2_sentiment_check?.status;
+  const withheld = !!check && !["ok", "offline", "disabled"].includes(check);
+  const hasFlLine = (!check || check === "ok") && chartData.some((d) => d.sentimentFl != null && !Number.isNaN(Number(d.sentimentFl)));
   const newsDays = chartData.filter((d) => d.sentiment != null).length;
 
   if (isLoading) return <CardSkeleton chart />;
@@ -116,13 +118,13 @@ export default function AssetChart({ ticker, days: initialDays = 30, onDaysChang
                 FL-BCPNN sentiment
                 {!hasFlLine && (
                   <span className="rounded-full border border-slate-700 px-1.5 py-px text-[10px] text-slate-400">
-                    {flOnline ? "no data in period" : "offline"}
+                    {withheld ? "under review" : flOnline ? "no data in period" : "offline"}
                   </span>
                 )}
               </span>
             </TooltipTrigger>
             <TooltipContent className="max-w-xs text-xs">
-              {flOnline
+              {withheld ? "Federated scores failed the model check. Only FinBERT is shown." : flOnline
                 ? "Federated BCPNN sentiment (EXTRA-BRAIN UC2), scored on the same headlines."
                 : "The federated BCPNN sentiment model is not connected. It runs on an NVIDIA GPU service; once UC2_SENTIMENT_URL is set, its line appears here next to FinBERT."}
             </TooltipContent>

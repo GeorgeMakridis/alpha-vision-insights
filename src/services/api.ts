@@ -95,6 +95,9 @@ export interface DataMeta {
   llm_provider?: string | null;
   uc2_sentiment_configured?: boolean;
   uc2_sentiment_available?: boolean;
+  uc2_sentiment_check?: { status: string };
+  expected_close?: string;
+  prices_behind?: boolean;
   bxai_configured?: boolean;
   bxai_available?: boolean;
   bcpnn_var_configured?: boolean;

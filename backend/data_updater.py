@@ -25,6 +25,8 @@ except ImportError:
     pass
 import time
 import argparse
+import tempfile
+from market_sessions import latest_close, previous_session, sessions_after
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -74,6 +76,8 @@ def _csv_col(finnhub_sym: str) -> str:
 
 def _yahoo_symbol(csv_ticker: str) -> str:
     """yfinance uses BRK-B for Berkshire, same as Finnhub."""
+    if csv_ticker == "BK":
+        return "BNY"
     if csv_ticker == "BRK.B":
         return "BRK-B"
     return csv_ticker
@@ -282,7 +286,56 @@ def _keyword_sentiment(text: str) -> float:
 
 # ─── Prices ──────────────────────────────────────────────────────
 
-def _fetch_prices_yfinance(start_date: str, end_date: str) -> Optional[dict]:
+def _price_column(symbol):
+    # Keep historical dashboard IDs (and model keys) stable across renames.
+    return "BK" if symbol == "BNY" else _csv_col(symbol)
+
+
+def _previous_close(quote, target):
+    """Use only dated previous-close metadata, never an intraday trade."""
+    bars = quote.history(period="1d", interval="1h", auto_adjust=False, timeout=10)
+    if bars.empty or bars.index.tz is None:
+        return None
+    dates = bars.index.tz_convert("America/New_York").date
+    meta = quote.history_metadata
+    observed = pd.Timestamp(meta["regularMarketTime"], unit="s", tz="UTC").tz_convert("America/New_York")
+    if (set(dates) != {observed.date()} or previous_session(observed.date()) != target
+            or meta.get("currency") != "USD"):
+        return None
+    # Raw previous close is not interchangeable with adjusted close on ex-dates.
+    if not bars[["Dividends", "Stock Splits"]].eq(0).all().all():
+        return None
+    close = float(meta["previousClose"])
+    if np.isfinite(close) and close > 0 and np.isclose(close, float(meta["chartPreviousClose"]), rtol=1e-6):
+        return close
+    return None
+
+
+def _recover_previous_closes(yf, data, sessions, tickers):
+    if not sessions:
+        return
+    # Only the previous session of the live quote can be recovered this way.
+    today = pd.Timestamp.now(tz="America/New_York").date()
+    previous = previous_session(today)
+    if not previous or previous.isoformat() not in sessions:
+        return
+    key = previous.isoformat()
+    row = data.setdefault(key, {})
+    before = len(row)
+    for symbol in tickers:
+        if _price_column(symbol) in row:
+            continue
+        try:
+            value = _previous_close(yf.Ticker(symbol), previous)
+            if value is not None:
+                row[_price_column(symbol)] = value
+        except Exception as exc:
+            logger.warning("Cannot verify previous close for %s: %s", symbol, exc)
+    if len(row) > before:
+        logger.info("Recovered %d previous closes for %s from Yahoo metadata", len(row)-before, key)
+
+
+def _fetch_prices_yfinance(start_date: str, end_date: str, required=None, active=()) -> Optional[dict]:
     """Fetch daily closes from Yahoo Finance (no API key).
 
     Retries with exponential backoff: Docker / corporate networks often fail
@@ -294,8 +347,19 @@ def _fetch_prices_yfinance(start_date: str, end_date: str) -> Optional[dict]:
         logger.warning("yfinance not installed. pip install yfinance")
         return None
 
-    # yfinance uses BRK.B not BRK-B (same as our CSV)
-    tickers = [_csv_col(t) for t in SP100_TICKERS]
+    # WBA ceased public trading in 2025. Keep its existing history on disk.
+    tickers = [_yahoo_symbol(_csv_col(t)) for t in SP100_TICKERS if t != "WBA"]
+    target = (pd.Timestamp(end_date) - pd.Timedelta(days=1)).date().isoformat()
+    # Retry a stale response or a partial outage, allowing delisted symbols.
+    minimum = max(1, int(np.ceil(len(tickers) * .90)))
+    required = required or [target]
+    new_data = {}
+    active = set(active)
+
+    def incomplete(day):
+        row = new_data.get(day, {})
+        return len(row) < minimum or not active.issubset(row)
+
     max_retries = max(1, int(os.getenv("YFINANCE_DOWNLOAD_RETRIES", "5")))
     backoff_cap = float(os.getenv("YFINANCE_RETRY_BACKOFF_MAX_SEC", "60"))
     base_sleep = float(os.getenv("YFINANCE_RETRY_BACKOFF_BASE_SEC", "3"))
@@ -338,10 +402,11 @@ def _fetch_prices_yfinance(start_date: str, end_date: str) -> Optional[dict]:
                 max_retries,
             )
         if df is not None and not df.empty:
-            new_data: Dict[str, Dict[str, float]] = {}
             for idx in df.index:
                 d = idx.strftime("%Y-%m-%d") if hasattr(idx, "strftime") else str(idx)[:10]
-                new_data[d] = {}
+                if d > target:
+                    continue
+                new_data.setdefault(d, {})
                 for t in tickers:
                     try:
                         if len(tickers) == 1:
@@ -356,16 +421,20 @@ def _fetch_prices_yfinance(start_date: str, end_date: str) -> Optional[dict]:
                                 if (t, "Close") in df.columns
                                 else None
                             )
-                        if pd.notna(val):
-                            new_data[d][t] = float(val)
+                        if pd.notna(val) and np.isfinite(val) and val > 0:
+                            new_data[d][_price_column(t)] = float(val)
                     except (KeyError, TypeError):
                         pass
                 if not new_data[d]:
                     del new_data[d]
-            if new_data:
-                if attempt > 0:
-                    logger.info("Yahoo Finance price download succeeded on retry")
-                return new_data
+        missing = [d for d in required if incomplete(d)]
+        if missing and attempt == 0:
+            _recover_previous_closes(yf, new_data, missing, tickers)
+            missing = [d for d in missing if incomplete(d)]
+        if not missing:
+            return new_data
+        logger.warning("Yahoo missing or incomplete closes (%s total). First: %s (%s/%s tickers)",
+                       len(missing), missing[0], len(new_data.get(missing[0], {})), len(tickers))
 
         if attempt < max_retries - 1:
             sleep_sec = min(base_sleep * (2**attempt), backoff_cap)
@@ -381,36 +450,67 @@ def _fetch_prices_yfinance(start_date: str, end_date: str) -> Optional[dict]:
     return None
 
 
+def _bridge_bny_history(existing, data, target):
+    """Do not connect a pre-rename BK close directly to a much later BNY quote."""
+    last = existing["BK"].last_valid_index()
+    if last is None or last == existing.index.max():
+        return
+    missing = [d for d in sessions_after(last.date(), target) if "BK" not in data.get(d, {})]
+    if not missing:
+        return
+    try:
+        import yfinance as yf
+        quotes = yf.Ticker("BNY").history(start=missing[0], end=(target + timedelta(days=1)).isoformat(),
+                                           auto_adjust=True, timeout=20)
+        values = {d.date().isoformat(): float(v) for d, v in quotes["Close"].items()
+                  if np.isfinite(v) and v > 0}
+        if all(d in values for d in missing):
+            for d in missing:
+                data.setdefault(d, {})["BK"] = values[d]
+            return
+    except Exception as exc:
+        logger.warning("BNY backfill failed: %s", exc)
+    logger.warning("Incomplete BK to BNY history. Withholding discontinuous quotes.")
+    for row in data.values():
+        row.pop("BK", None)
+
+
 def update_prices(api_key: str = "", days: int = 7) -> bool:
     """Returns True ONLY if new price data was written to disk.
     Uses Yahoo Finance for prices (no API key). Finnhub is used only for news."""
     price_file = DATA_DIR / "sp100_daily_prices.csv"
 
+    target = latest_close()
     existing_df = None
     last_date = None
     if price_file.exists():
         existing_df = pd.read_csv(price_file, parse_dates=['Date'], index_col='Date')
         last_date = existing_df.index.max()
-        today = pd.Timestamp(datetime.now().date())
-        stale_days = (today - last_date).days
+        stale_days = (pd.Timestamp(target) - last_date).days
         if stale_days <= 0:
             logger.info(f"Prices already current (latest: {last_date.strftime('%Y-%m-%d')})")
             return False
         days = max(days, stale_days + 5)
         logger.info(f"Prices end at {last_date.strftime('%Y-%m-%d')} ({stale_days}d stale), fetching {days}d")
 
-    now_utc = datetime.now(timezone.utc)
-    start_date = (now_utc - timedelta(days=days)).strftime('%Y-%m-%d')
-    end_date = now_utc.strftime('%Y-%m-%d')
+    # Yahoo excludes the end date. Never request a still-trading session.
+    start_date = (target - timedelta(days=days)).isoformat()
+    end_date = (target + timedelta(days=1)).isoformat()
 
     # Yahoo Finance for prices (free, no API key). Finnhub /stock/candle requires premium.
-    new_data = _fetch_prices_yfinance(start_date, end_date)
+    required = sessions_after(last_date.date(), target) if last_date is not None else [target.isoformat()]
+    active = set()
+    if existing_df is not None:
+        tracked = {_csv_col(t) for t in SP100_TICKERS if t != "WBA"}
+        active = tracked.intersection(existing_df.loc[last_date].dropna().index)
+    new_data = _fetch_prices_yfinance(start_date, end_date, required, active)
 
-    if not new_data:
-        logger.error("Zero price data from Yahoo Finance.")
-        return False
+    if not new_data or not new_data.get(target.isoformat()):
+        raise RuntimeError(f"No usable Yahoo close for {target}. Existing prices retained.")
 
-    new_df = pd.DataFrame.from_dict(new_data, orient='index')
+    if existing_df is not None and "BK" in existing_df:
+        _bridge_bny_history(existing_df, new_data, target)
+    new_df = pd.DataFrame.from_dict({d: row for d, row in new_data.items() if row}, orient="index")
     new_df.index = pd.to_datetime(new_df.index)
     new_df.index.name = 'Date'
     new_df.sort_index(inplace=True)
@@ -428,7 +528,15 @@ def update_prices(api_key: str = "", days: int = 7) -> bool:
         result_df = new_df
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    result_df.to_csv(price_file)
+    with tempfile.NamedTemporaryFile(dir=DATA_DIR, delete=False) as tmp:
+        pending = Path(tmp.name)
+    try:
+        result_df.to_csv(pending)
+        if price_file.exists():
+            pending.chmod(price_file.stat().st_mode & 0o777)
+        os.replace(pending, price_file)
+    finally:
+        pending.unlink(missing_ok=True)
     old_str = last_date.strftime('%Y-%m-%d') if last_date else 'N/A'
     new_str = result_df.index[-1].strftime('%Y-%m-%d')
     logger.info(f"Prices saved: {len(result_df)} rows. {old_str} -> {new_str}")
@@ -770,33 +878,24 @@ def run_update(
     logger.info("AlphaVision Data Updater (Yahoo Finance + Finnhub + FinBERT)")
     logger.info("=" * 60)
 
-    # Validate Finnhub key only when fetching news
-    if news:
-        if not api_key:
-            logger.error("FINNHUB_API_KEY not set (required for news)")
-            return False
-        logger.info("Validating Finnhub API key...")
-        test = finnhub_get("/stock/profile2", {'symbol': 'AAPL'}, api_key)
-        if test is None or not test:
-            logger.error("API key validation failed — check key at https://finnhub.io/dashboard")
-            return False
-        logger.info(f"Finnhub key valid (AAPL = {test.get('name', '?')})")
-
     success = True
     new_prices = False
-
     if prices:
-        logger.info("\nUpdating prices (Yahoo Finance)...")
-        new_prices = update_prices(days=days)
-        # VaR cache is extended incrementally (no invalidation)
+        try:
+            new_prices = update_prices(days=days)
+        except Exception:
+            logger.exception("Price update failed")
+            success = False
 
     if news:
-        logger.info("\nUpdating news (Finnhub)...")
         try:
-            if not update_news(api_key, days=days):
+            if not api_key or not finnhub_get("/stock/profile2", {"symbol": "AAPL"}, api_key):
+                logger.error("Finnhub unavailable or API key invalid")
                 success = False
-        except Exception as e:
-            logger.error(f"News update crashed: {e}")
+            elif not update_news(api_key, days=days):
+                success = False
+        except Exception:
+            logger.exception("News update failed")
             success = False
 
     if market_caps:
@@ -836,8 +935,8 @@ if __name__ == "__main__":
         logger.info("=" * 60)
         update_market_caps(api_key or "")
     elif args.prices_only:
-        run_update(api_key, prices=True, news=False, days=args.days)
+        sys.exit(int(not run_update(api_key, prices=True, news=False, days=args.days, market_caps=False)))
     elif args.news_only:
-        run_update(api_key, prices=False, news=True, days=args.days)
+        sys.exit(int(not run_update(api_key, prices=False, news=True, days=args.days)))
     else:
-        run_update(api_key, prices=True, news=True, days=args.days)
+        sys.exit(int(not run_update(api_key, prices=True, news=True, days=args.days)))
